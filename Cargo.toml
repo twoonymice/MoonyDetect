@@ -1,0 +1,4 @@
+[workspace]
+resolver = "2"
+members = ["crates/moonydetect-core"]
+exclude = ["crates/moonydetect-plugin"]

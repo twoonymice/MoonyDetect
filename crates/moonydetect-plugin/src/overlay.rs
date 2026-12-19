@@ -1,0 +1,360 @@
+//! MoonyDetect Dear ImGui HUD rendered through `libimgui_smash.nro` (`imgui-api`).
+//!
+//! Placement: pinned to the UPPER-RIGHT corner (right edge 20 px from the screen edge,
+//! 20 px from the top), in both 720p handheld and 1080p docked.
+//!
+//! Hotkeys:
+//! - Show / hide: `R + D-Pad UP`  OR  `ZL + ZR + D-Pad DOWN`
+//!   (exactly the two combos Ultimate Latency toggles its overlay with, so one press
+//!   toggles both overlays together). Read-only: input is never filtered or consumed.
+//! - `L + R + D-Pad DOWN` : Normal / Tournament view (while visible)
+//! - `L + R + PLUS`       : spike sensitivity +5 ms (while visible)
+//! - `L + R + MINUS`      : spike sensitivity -5 ms (while visible)
+//! - `ZL + ZR + MINUS`    : manual session reset (while visible)
+
+use std::sync::atomic::{AtomicU8, Ordering};
+
+use imgui_api::bindings::*;
+use moonydetect_core::DisplayMode;
+use ssbu_pia_interface::{NetworkInterfaceType, NetworkStability};
+
+use crate::input::HotkeyPoller;
+use crate::net::{self, UiStateSnapshot};
+
+#[link(name = "imgui_smash")]
+extern "C" {}
+
+const VIS_UNINIT: u8 = 0;
+const VIS_HIDDEN: u8 = 1;
+const VIS_SHOWN: u8 = 2;
+static VISIBILITY: AtomicU8 = AtomicU8::new(VIS_UNINIT);
+static POLLER: HotkeyPoller = HotkeyPoller::new();
+
+// MoonyDetect palette: deep navy glass with a moon-silver / cyan accent.
+const COL_OK: ImVec4 = ImVec4 { x: 0.55, y: 0.92, z: 0.80, w: 1.0 };
+const COL_WARN: ImVec4 = ImVec4 { x: 0.98, y: 0.80, z: 0.36, w: 1.0 };
+const COL_BAD: ImVec4 = ImVec4 { x: 0.98, y: 0.42, z: 0.46, w: 1.0 };
+const COL_DIM: ImVec4 = ImVec4 { x: 0.66, y: 0.70, z: 0.80, w: 1.0 };
+const COL_ACCENT: ImVec4 = ImVec4 { x: 0.62, y: 0.84, z: 1.00, w: 1.0 };
+const COL_TEXT: ImVec4 = ImVec4 { x: 0.92, y: 0.94, z: 0.98, w: 1.0 };
+
+const CREDIT: &str = "MoonyDetect by MoonySB (Discord) | Inspired by SableDetect by nerf_0";
+
+unsafe extern "C" fn setup_imgui_context(imgui_ctx: *mut u64) {
+    igSetCurrentContext(imgui_ctx as _);
+}
+
+fn cstr(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 1);
+    out.push_str(s);
+    out.push('\0');
+    out
+}
+
+unsafe fn draw_colored_text(text: &str, color: ImVec4) {
+    let z = cstr(text);
+    igPushStyleColor_Vec4(ImGuiCol_Text as i32, color);
+    igText(z.as_ptr() as _);
+    igPopStyleColor(1);
+}
+
+unsafe fn draw_text(text: &str) {
+    draw_colored_text(text, COL_TEXT);
+}
+
+fn iface_tag(iface: NetworkInterfaceType) -> &'static str {
+    match iface {
+        NetworkInterfaceType::Ethernet => "Wired",
+        NetworkInterfaceType::Wifi => "WiFi",
+        NetworkInterfaceType::Emulated => "Emu",
+        NetworkInterfaceType::Invalid => "?",
+    }
+}
+
+fn stability_color(st: NetworkStability) -> ImVec4 {
+    match st {
+        NetworkStability::Stable => COL_OK,
+        NetworkStability::Inconsistent => COL_WARN,
+        NetworkStability::Unstable => COL_BAD,
+    }
+}
+
+fn is_visible() -> bool {
+    VISIBILITY.load(Ordering::SeqCst) == VIS_SHOWN
+}
+
+unsafe fn draw_hidden_workaround() {
+    igPushStyleVar_Float(ImGuiStyleVar_WindowBorderSize as i32, 0.0);
+    igPushStyleVar_Vec2(ImGuiStyleVar_WindowPadding as i32, ImVec2 { x: 0.0, y: 0.0 });
+    igSetNextWindowPos(ImVec2 { x: 0.0, y: 0.0 }, ImGuiCond_Always as i32, ImVec2 { x: 0.0, y: 0.0 });
+    igSetNextWindowSize(ImVec2 { x: 1.0, y: 1.0 }, ImGuiCond_Always as i32);
+    igSetNextWindowBgAlpha(0.0);
+    let flags = ImGuiWindowFlags_NoTitleBar
+        | ImGuiWindowFlags_NoResize
+        | ImGuiWindowFlags_NoMove
+        | ImGuiWindowFlags_NoScrollbar
+        | ImGuiWindowFlags_NoInputs
+        | ImGuiWindowFlags_NoSavedSettings;
+    if igBegin("##moonydetect_hidden\0".as_ptr() as _, std::ptr::null_mut(), flags as i32) {
+        igEnd();
+    }
+    igPopStyleVar(2);
+}
+
+fn handle_hotkeys() {
+    POLLER.poll();
+
+    if POLLER.toggle_just_pressed(0) {
+        let next = if is_visible() { VIS_HIDDEN } else { VIS_SHOWN };
+        VISIBILITY.store(next, Ordering::SeqCst);
+    }
+
+    if !is_visible() {
+        return;
+    }
+
+    let lr = ninput::Buttons::L | ninput::Buttons::R;
+    if POLLER.combo_just_pressed(2, lr | ninput::Buttons::DOWN) {
+        net::toggle_mode();
+    } else if POLLER.combo_just_pressed(3, lr | ninput::Buttons::PLUS) {
+        net::change_adjust(1);
+    } else if POLLER.combo_just_pressed(4, lr | ninput::Buttons::MINUS) {
+        net::change_adjust(-1);
+    } else if POLLER.combo_just_pressed(5, ninput::Buttons::ZL | ninput::Buttons::ZR | ninput::Buttons::MINUS) {
+        net::manual_reset();
+    }
+}
+
+unsafe fn push_moony_style() -> i32 {
+    let mut n = 0;
+    let mut col = |idx: ImGuiCol_, c: ImVec4| {
+        igPushStyleColor_Vec4(idx as i32, c);
+        n += 1;
+    };
+    col(ImGuiCol_WindowBg, ImVec4 { x: 0.05, y: 0.07, z: 0.13, w: 0.86 });
+    col(ImGuiCol_TitleBg, ImVec4 { x: 0.08, y: 0.12, z: 0.22, w: 0.95 });
+    col(ImGuiCol_TitleBgActive, ImVec4 { x: 0.10, y: 0.16, z: 0.30, w: 0.95 });
+    col(ImGuiCol_Border, ImVec4 { x: 0.40, y: 0.62, z: 0.90, w: 0.70 });
+    col(ImGuiCol_TableHeaderBg, ImVec4 { x: 0.12, y: 0.18, z: 0.32, w: 0.95 });
+    col(ImGuiCol_TableRowBg, ImVec4 { x: 0.07, y: 0.09, z: 0.16, w: 0.60 });
+    col(ImGuiCol_TableRowBgAlt, ImVec4 { x: 0.10, y: 0.13, z: 0.22, w: 0.60 });
+    col(ImGuiCol_TableBorderStrong, ImVec4 { x: 0.35, y: 0.50, z: 0.75, w: 0.70 });
+    col(ImGuiCol_TableBorderLight, ImVec4 { x: 0.25, y: 0.35, z: 0.55, w: 0.50 });
+    n
+}
+
+unsafe fn render_hud(snap: &UiStateSnapshot) {
+    let is_tournament = snap.mode == DisplayMode::Tournament;
+
+    // Pin to the upper-right corner using the live display size (works at 720p and 1080p).
+    let io = igGetIO();
+    let display_w = if io.is_null() { 1280.0 } else { (*io).DisplaySize.x };
+    let scale = if io.is_null() || (*io).DisplaySize.y <= 0.0 {
+        1.0
+    } else {
+        ((*io).DisplaySize.y / 720.0).max(1.0)
+    };
+    igSetNextWindowPos(
+        ImVec2 { x: display_w - 20.0, y: 20.0 },
+        ImGuiCond_Always as i32,
+        ImVec2 { x: 1.0, y: 0.0 },
+    );
+    let base_w = if is_tournament { 640.0 } else { 560.0 };
+    igSetNextWindowSize(ImVec2 { x: base_w * scale, y: 0.0 }, ImGuiCond_Always as i32);
+
+    let flags = ImGuiWindowFlags_NoMove
+        | ImGuiWindowFlags_NoResize
+        | ImGuiWindowFlags_NoCollapse
+        | ImGuiWindowFlags_NoMouseInputs
+        | ImGuiWindowFlags_NoNavInputs
+        | ImGuiWindowFlags_NoNavFocus
+        | ImGuiWindowFlags_NoSavedSettings
+        | ImGuiWindowFlags_AlwaysAutoResize;
+
+    let pushed = push_moony_style();
+    igPushStyleVar_Float(ImGuiStyleVar_WindowRounding as i32, 8.0);
+    igPushStyleVar_Float(ImGuiStyleVar_WindowBorderSize as i32, 1.5);
+
+    let view = if is_tournament { "Tournament" } else { "Normal" };
+    let title = format!(
+        "MoonyDetect [{}]  Sensitivity:{:+} ms  Rate:{:.0} Hz  Spike gap:{:.0} ms###moonydetect_hud\0",
+        view,
+        snap.adjust,
+        1000.0 / snap.tick_ms.max(1.0),
+        snap.flag_gap_ms,
+    );
+
+    if !igBegin(title.as_ptr() as _, std::ptr::null_mut(), flags as i32) {
+        igEnd();
+        igPopStyleVar(2);
+        igPopStyleColor(pushed);
+        return;
+    }
+
+    let rtt_str = snap
+        .overall_rtt_ms
+        .map(|ms| format!("{ms} ms"))
+        .unwrap_or_else(|| "---".to_string());
+    let header = format!(
+        "Session #{}   |   {}   |   Ping {}   |   Players {}",
+        snap.session_id,
+        if snap.pia_connected { "Online" } else { "Waiting for match" },
+        rtt_str,
+        snap.peers.len()
+    );
+    draw_colored_text(&header, stability_color(snap.overall_stability));
+    igSeparator();
+
+    if snap.peers.is_empty() {
+        draw_colored_text("Waiting for online match traffic...", COL_DIM);
+    } else if igBeginTable(
+        "moonydetect_players\0".as_ptr() as _,
+        10,
+        (ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp) as i32,
+        ImVec2 { x: 0.0, y: 0.0 },
+        0.0,
+    ) {
+        for col in [
+            "Player\0", "Net\0", "Spikes\0", "Late\0", "OOO\0", "Ping\0", "Size\0", "Avg5\0", "Avg\0",
+            "60s\0",
+        ] {
+            igTableSetupColumn(col.as_ptr() as _, 0, 0.0, 0);
+        }
+        igTableHeadersRow();
+
+        for (idx, p) in snap.peers.iter().enumerate() {
+            let station = snap.stations.get(idx);
+            let row_color = if p.dq.is_dq_level() {
+                COL_BAD
+            } else if p.flags > 0 {
+                COL_WARN
+            } else {
+                COL_OK
+            };
+
+            igTableNextRow(0, 0.0);
+
+            igTableNextColumn();
+            let base_label = if let Some(st) = station {
+                if is_tournament && snap.show_ip {
+                    format!("{} ({})", st.name, p.key.ip_string())
+                } else {
+                    st.name.clone()
+                }
+            } else if snap.show_ip {
+                p.key.ip_string()
+            } else {
+                format!("P{} {}", idx + 1, p.key.masked_ip())
+            };
+            let label = if p.quiet_sec > 1.0 {
+                format!("{base_label} ({:.0}s)", p.quiet_sec)
+            } else {
+                base_label
+            };
+            draw_colored_text(&label, row_color);
+
+            igTableNextColumn();
+            draw_text(station.map(|s| iface_tag(s.interface)).unwrap_or("---"));
+
+            igTableNextColumn();
+            draw_colored_text(&p.flags.to_string(), row_color);
+
+            igTableNextColumn();
+            draw_text(&p.late.to_string());
+
+            igTableNextColumn();
+            draw_text(&p.ooo.to_string());
+
+            igTableNextColumn();
+            let ping = station
+                .and_then(|s| s.rtt_ms)
+                .map(|ms| format!("{ms}"))
+                .unwrap_or_else(|| "---".to_string());
+            if let Some(st) = station {
+                draw_colored_text(&ping, stability_color(st.stability));
+            } else {
+                draw_text(&ping);
+            }
+
+            igTableNextColumn();
+            draw_text(&p.last_size.to_string());
+
+            igTableNextColumn();
+            let t5 = p
+                .avg_last5_ms
+                .map(|v| format!("{v:.1}"))
+                .unwrap_or_else(|| "---".to_string());
+            draw_text(&t5);
+
+            igTableNextColumn();
+            let tall = p
+                .avg_all_ms
+                .map(|v| format!("{v:.1}"))
+                .unwrap_or_else(|| "---".to_string());
+            draw_text(&tall);
+
+            // Rolling 60 s window: spikes / late / out-of-order
+            igTableNextColumn();
+            let window = format!(
+                "{} / {} / {}",
+                p.dq.flags_in_window, p.dq.late_in_window, p.dq.ooo_in_window
+            );
+            if p.dq.is_dq_level() {
+                draw_colored_text(&format!("HIGH {window}"), COL_BAD);
+            } else {
+                draw_colored_text(&window, COL_DIM);
+            }
+        }
+
+        igEndTable();
+    }
+    draw_colored_text("60s = spikes / late / out-of-order in the last 60 seconds", COL_DIM);
+
+    if is_tournament && !snap.recent_flags.is_empty() {
+        igSeparator();
+        draw_colored_text("Recent spikes (saved to sd:/ultimate/moonydetect/logs/flaglog.csv)", COL_ACCENT);
+        for entry in &snap.recent_flags {
+            let line = format!(
+                "Session {}  {}  |  spikes {}  late {}  ooo {}  ({})",
+                entry.session,
+                entry.peer.masked_ip(),
+                entry.flags,
+                entry.late,
+                entry.ooo,
+                entry.detail
+            );
+            draw_colored_text(&line, COL_WARN);
+        }
+    }
+
+    igSeparator();
+    draw_colored_text(
+        "R+Up / ZL+ZR+Down: Show-Hide   L+R+Down: View   L+R+Plus: Sens+5   L+R+Minus: Sens-5   ZL+ZR+Minus: Reset",
+        COL_DIM,
+    );
+    draw_colored_text(CREDIT, COL_ACCENT);
+
+    igEnd();
+    igPopStyleVar(2);
+    igPopStyleColor(pushed);
+}
+
+unsafe extern "C" fn on_draw_frame() {
+    let snap = net::tick_and_snapshot();
+    if VISIBILITY.load(Ordering::SeqCst) == VIS_UNINIT {
+        // Hidden by default (same as Ultimate Latency) unless start_visible=true.
+        let init = if snap.start_visible { VIS_SHOWN } else { VIS_HIDDEN };
+        VISIBILITY.store(init, Ordering::SeqCst);
+    }
+    handle_hotkeys();
+    if !is_visible() {
+        draw_hidden_workaround();
+        return;
+    }
+    render_hud(&snap);
+}
+
+pub fn install() {
+    imgui_api::imgui_setup_context(setup_imgui_context);
+    imgui_api::imgui_smash_add_on_draw_frame(on_draw_frame as _);
+}

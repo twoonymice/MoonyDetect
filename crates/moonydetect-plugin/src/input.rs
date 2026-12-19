@@ -1,0 +1,76 @@
+//! Non-intrusive controller hotkey polling via `ninput`.
+//!
+//! Only reads the combined button state; it never hooks, filters, or clears
+//! controller input, so other plugins (e.g. Ultimate Latency) still see every press.
+//!
+//! GameCube controllers (Switch GameCube adapter) report the physical R trigger's
+//! digital click as `ZR`, not `R`. The show/hide combo therefore accepts
+//! `R + D-Pad Up` (Pro / Joy-Con) and `ZR + D-Pad Up` (GameCube R + D-Pad Up).
+//! Analog-stick direction bits (16 and above) are ignored so stick drift cannot
+//! break an exact combo match.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Digital buttons only: bits 0..=15. Drops STICK_L/R direction bits and higher.
+const DIGITAL_MASK: u64 = 0xFFFF;
+
+pub struct HotkeyPoller {
+    pressed_bits: AtomicU64,
+    /// Combos that were held on the previous frame (for rising-edge detection).
+    held_prev: AtomicU64,
+}
+
+impl HotkeyPoller {
+    pub const fn new() -> Self {
+        Self {
+            pressed_bits: AtomicU64::new(0),
+            held_prev: AtomicU64::new(0),
+        }
+    }
+
+    pub fn poll(&self) {
+        // ninput builds a fresh controller on every call, so `pressed_buttons`
+        // equals the buttons currently held (including NpadGcState for GameCube).
+        let bits = ninput::any::combined_buttons().bits() & DIGITAL_MASK;
+        self.pressed_bits.store(bits, Ordering::SeqCst);
+    }
+
+    fn bits(&self) -> u64 {
+        self.pressed_bits.load(Ordering::SeqCst) & DIGITAL_MASK
+    }
+
+    fn edge(&self, slot: u32, held: bool) -> bool {
+        let mask = 1u64 << slot;
+        let prev = self.held_prev.load(Ordering::SeqCst);
+        let was_held = prev & mask != 0;
+        let next = if held { prev | mask } else { prev & !mask };
+        self.held_prev.store(next, Ordering::SeqCst);
+        held && !was_held
+    }
+
+    /// True only on the frame a combo becomes held with EXACTLY its own digital
+    /// buttons pressed, so holding the combo does not repeat and supersets do not trigger it.
+    pub fn combo_just_pressed(&self, slot: u32, combo: ninput::Buttons) -> bool {
+        let held = self.bits() == (combo.bits() & DIGITAL_MASK);
+        self.edge(slot, held)
+    }
+
+    /// Show/hide: `R + D-Pad Up`, `ZR + D-Pad Up` (GameCube R), or both shoulders + Up,
+    /// and `ZL + ZR + D-Pad Down`. No other digital buttons may be held.
+    pub fn toggle_just_pressed(&self, slot: u32) -> bool {
+        let b = self.bits();
+        let r = ninput::Buttons::R.bits();
+        let zr = ninput::Buttons::ZR.bits();
+        let up = ninput::Buttons::UP.bits();
+        let zl_zr_down =
+            (ninput::Buttons::ZL | ninput::Buttons::ZR | ninput::Buttons::DOWN).bits();
+
+        let shoulder_up = {
+            let shoulders = b & (r | zr);
+            let rest = b & !(r | zr);
+            shoulders != 0 && rest == up
+        };
+        let held = shoulder_up || b == zl_zr_down;
+        self.edge(slot, held)
+    }
+}

@@ -1,0 +1,8 @@
+[package]
+name = "moonydetect-core"
+version = "0.1.0"
+edition = "2021"
+description = "Pure Rust SSBU PIA lag & packet-interruption diagnostic engine for the MoonyDetect in-game overlay"
+license = "MIT"
+
+[dependencies]
