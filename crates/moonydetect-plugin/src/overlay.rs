@@ -3,21 +3,24 @@
 //! Placement: pinned to the UPPER-RIGHT corner (right edge 20 px from the screen edge,
 //! 20 px from the top), in both 720p handheld and 1080p docked.
 //!
-//! Hotkeys (v1.2.1: D-Pad only inside the HUD):
-//! - Show / hide: R + D-Pad UP  OR  ZL + ZR + D-Pad DOWN
-//!   (exactly the two combos Ultimate Latency toggles its overlay with, so one press
-//!   toggles both overlays together). Read-only: input is never filtered or consumed.
-//! - While visible, a lone D-Pad press (no other button held) controls the HUD:
+//! Hotkeys (v1.2.2: directional hotkey + single D-Pad focus shared with the Switch Updater HUD):
+//! - Own hotkey R + D-Pad RIGHT (ZR + D-Pad Right on GameCube): hidden -> shown + focused;
+//!   shown but unfocused -> focused; shown and focused -> hidden.
+//! - Peer hotkey R + D-Pad DOWN (Switch Updater HUD): MoonyDetect yields D-Pad focus but
+//!   stays visible. R + D-Pad Up (Ultimate Latency) and ZL + ZR + D-Pad Down (Ultrahand)
+//!   are not used. Read-only: input is never filtered or consumed.
+//! - While visible AND focused, a lone D-Pad press (no other button held) controls the HUD:
 //!   - D-Pad UP / D-Pad DOWN : move the settings cursor (snappy, fires on press)
 //!   - hold D-Pad RIGHT (~0.6 s) : apply / next / increase the selected setting
 //!   - hold D-Pad LEFT  (~0.6 s) : previous / decrease the selected setting
 //!   A live hold progress bar is shown while Left/Right is held; releasing early cancels.
 //!   A/B/X/Y and the analog sticks are never used.
 
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::Mutex;
 
 use imgui_api::bindings::*;
+use moonydetect_core::focus::FocusState;
 use moonydetect_core::DisplayMode;
 use ssbu_pia_interface::{NetworkInterfaceType, NetworkStability};
 
@@ -31,6 +34,8 @@ const VIS_UNINIT: u8 = 0;
 const VIS_HIDDEN: u8 = 1;
 const VIS_SHOWN: u8 = 2;
 static VISIBILITY: AtomicU8 = AtomicU8::new(VIS_UNINIT);
+/// v1.2.2: D-Pad focus. Always false while hidden; starts false even with start_visible=true.
+static FOCUSED: AtomicBool = AtomicBool::new(false);
 static POLLER: HotkeyPoller = HotkeyPoller::new();
 
 // MoonyDetect palette: deep navy glass with a moon-silver / cyan accent.
@@ -42,7 +47,7 @@ const COL_ACCENT: ImVec4 = ImVec4 { x: 0.62, y: 0.84, z: 1.00, w: 1.0 };
 const COL_TEXT: ImVec4 = ImVec4 { x: 0.92, y: 0.94, z: 0.98, w: 1.0 };
 
 const CREDIT: &str = "MoonyDetect by MoonySB (Discord) | Inspired by SableDetect by nerf_0";
-const VERSION: &str = "v1.2.1";
+const VERSION: &str = "v1.2.2";
 /// How many past opponents are listed in the HUD (the full history stays on SD).
 const PAST_ROWS_SHOWN: usize = 5;
 const PAST_TAG_MAX_CHARS: usize = 14;
@@ -88,6 +93,19 @@ fn stability_color(st: NetworkStability) -> ImVec4 {
 
 fn is_visible() -> bool {
     VISIBILITY.load(Ordering::SeqCst) == VIS_SHOWN
+}
+
+fn is_focused() -> bool {
+    is_visible() && FOCUSED.load(Ordering::SeqCst)
+}
+
+fn focus_state() -> FocusState {
+    FocusState { visible: is_visible(), focused: is_focused() }
+}
+
+fn store_focus_state(s: FocusState) {
+    VISIBILITY.store(if s.visible { VIS_SHOWN } else { VIS_HIDDEN }, Ordering::SeqCst);
+    FOCUSED.store(s.visible && s.focused, Ordering::SeqCst);
 }
 
 unsafe fn draw_hidden_workaround() {
@@ -169,17 +187,20 @@ fn handle_hotkeys() {
     POLLER.poll();
     let now = crate::time::now_secs();
 
-    let toggled = POLLER.toggle_just_pressed(0);
-    if toggled {
-        let next = if is_visible() { VIS_HIDDEN } else { VIS_SHOWN };
-        VISIBILITY.store(next, Ordering::SeqCst);
-    }
+    // v1.2.2 single-focus state machine (see moonydetect_core::focus).
+    let own = POLLER.own_hotkey_just_pressed(0);
+    let peer = POLLER.peer_hotkey_just_pressed(1);
+    let mut st = focus_state();
+    let ev = st.apply(own, peer);
+    store_focus_state(st);
+    let active = st.accepts_dpad();
 
     let Ok(mut m) = MENU.lock() else { return };
     let dpad = POLLER.lone_dpad();
 
-    if !is_visible() || toggled {
-        // Hidden (or just toggled): no in-HUD controls; forget any hold in progress.
+    if !active || ev.changed {
+        // Hidden or unfocused (or visibility/focus just changed): no in-HUD controls;
+        // forget any hold in progress.
         m.hold_dir = None;
         m.hold_fired = false;
         m.progress = 0.0;
@@ -240,6 +261,7 @@ fn hold_bar(progress: f32) -> String {
 
 unsafe fn draw_dpad_menu(snap: &UiStateSnapshot) {
     let now = crate::time::now_secs();
+    let focused = is_focused();
     let (selected, hold_dir, progress, fired, confirm) = match MENU.lock() {
         Ok(m) => (
             m.selected,
@@ -251,7 +273,11 @@ unsafe fn draw_dpad_menu(snap: &UiStateSnapshot) {
         Err(_) => return,
     };
     igSeparator();
-    draw_colored_text("Settings (D-Pad only)", COL_ACCENT);
+    if focused {
+        draw_colored_text("Settings (D-Pad only)", COL_ACCENT);
+    } else {
+        draw_colored_text("Settings (D-Pad only, needs focus)", COL_DIM);
+    }
     let view = if snap.mode == DisplayMode::Tournament { "Tournament" } else { "Normal" };
     let rows = [
         format!("View: {view}        (hold Left/Right: switch)"),
@@ -259,13 +285,13 @@ unsafe fn draw_dpad_menu(snap: &UiStateSnapshot) {
         "Session reset        (hold Right: reset)".to_string(),
     ];
     for (i, row) in rows.iter().enumerate() {
-        if i == selected {
+        if i == selected && focused {
             draw_colored_text(&format!("> {row}"), COL_ACCENT);
         } else {
             draw_colored_text(&format!("  {row}"), COL_TEXT);
         }
     }
-    if let Some(dir) = hold_dir {
+    if let Some(dir) = hold_dir.filter(|_| focused) {
         let arrow = if dir == Dpad::Right { "Hold Right" } else { "Hold Left " };
         if fired {
             if confirm.is_empty() {
@@ -285,7 +311,7 @@ unsafe fn draw_dpad_menu(snap: &UiStateSnapshot) {
     }
 }
 
-unsafe fn push_moony_style() -> i32 {
+unsafe fn push_moony_style(focused: bool) -> i32 {
     let mut n = 0;
     let mut col = |idx: ImGuiCol_, c: ImVec4| {
         igPushStyleColor_Vec4(idx as i32, c);
@@ -294,7 +320,13 @@ unsafe fn push_moony_style() -> i32 {
     col(ImGuiCol_WindowBg, ImVec4 { x: 0.05, y: 0.07, z: 0.13, w: 0.86 });
     col(ImGuiCol_TitleBg, ImVec4 { x: 0.08, y: 0.12, z: 0.22, w: 0.95 });
     col(ImGuiCol_TitleBgActive, ImVec4 { x: 0.10, y: 0.16, z: 0.30, w: 0.95 });
-    col(ImGuiCol_Border, ImVec4 { x: 0.40, y: 0.62, z: 0.90, w: 0.70 });
+    if focused {
+        // Crisp bright cyan highlight border while this HUD has D-Pad focus.
+        col(ImGuiCol_Border, ImVec4 { x: 0.30, y: 0.95, z: 1.00, w: 1.00 });
+    } else {
+        // Subtle muted border while visible but unfocused.
+        col(ImGuiCol_Border, ImVec4 { x: 0.40, y: 0.45, z: 0.55, w: 0.45 });
+    }
     col(ImGuiCol_TableHeaderBg, ImVec4 { x: 0.12, y: 0.18, z: 0.32, w: 0.95 });
     col(ImGuiCol_TableRowBg, ImVec4 { x: 0.07, y: 0.09, z: 0.16, w: 0.60 });
     col(ImGuiCol_TableRowBgAlt, ImVec4 { x: 0.10, y: 0.13, z: 0.22, w: 0.60 });
@@ -474,13 +506,16 @@ unsafe fn render_hud(snap: &UiStateSnapshot) {
         | ImGuiWindowFlags_NoSavedSettings
         | ImGuiWindowFlags_AlwaysAutoResize;
 
-    let pushed = push_moony_style();
+    let focused = is_focused();
+    let pushed = push_moony_style(focused);
     igPushStyleVar_Float(ImGuiStyleVar_WindowRounding as i32, 8.0);
-    igPushStyleVar_Float(ImGuiStyleVar_WindowBorderSize as i32, 1.5);
+    igPushStyleVar_Float(ImGuiStyleVar_WindowBorderSize as i32, if focused { 3.0 } else { 1.0 });
 
     let view = if is_tournament { "Tournament" } else { "Normal" };
+    let active_tag = if focused { "[ACTIVE]  " } else { "" };
     let title = format!(
-        "MoonyDetect {} [{}]  Sensitivity:{:+} ms  Rate:{:.0} Hz  Spike gap:{:.0} ms###moonydetect_hud\0",
+        "{}MoonyDetect {} [{}]  Sensitivity:{:+} ms  Rate:{:.0} Hz  Spike gap:{:.0} ms###moonydetect_hud\0",
+        active_tag,
         VERSION,
         view,
         snap.adjust,
@@ -640,10 +675,14 @@ unsafe fn render_hud(snap: &UiStateSnapshot) {
     draw_dpad_menu(snap);
 
     igSeparator();
-    draw_colored_text(
-        "D-Pad: Up/Down select  |  hold Left/Right 0.6s change  |  R+Up (or ZL+ZR+Down) hide",
-        COL_DIM,
-    );
+    if is_focused() {
+        draw_colored_text(
+            "D-Pad: Up/Down select  |  hold Left/Right 0.6s change  |  R+Right hide",
+            COL_DIM,
+        );
+    } else {
+        draw_colored_text("Unfocused - press R+Right to control", COL_WARN);
+    }
     draw_colored_text(CREDIT, COL_ACCENT);
 
     igEnd();
@@ -654,9 +693,9 @@ unsafe fn render_hud(snap: &UiStateSnapshot) {
 unsafe extern "C" fn on_draw_frame() {
     let snap = net::tick_and_snapshot();
     if VISIBILITY.load(Ordering::SeqCst) == VIS_UNINIT {
-        // Hidden by default (same as Ultimate Latency) unless start_visible=true.
-        let init = if snap.start_visible { VIS_SHOWN } else { VIS_HIDDEN };
-        VISIBILITY.store(init, Ordering::SeqCst);
+        // Hidden by default unless start_visible=true. Either way it starts UNFOCUSED,
+        // so it never takes the D-Pad until R + D-Pad Right is pressed.
+        store_focus_state(FocusState::boot(snap.start_visible));
     }
     handle_hotkeys();
     if !is_visible() {

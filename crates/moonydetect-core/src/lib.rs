@@ -5,6 +5,7 @@
 //! be thoroughly unit-tested on the host.
 
 pub mod config;
+pub mod focus;
 pub mod monitor;
 pub mod geoip;
 pub mod history;

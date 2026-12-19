@@ -2,13 +2,14 @@
 
 **MoonyDetect by MoonySB (Discord) | Inspired by SableDetect by nerf_0**
 
-**Current release: v1.2.1** — D-Pad-only in-HUD controls with a hold progress bar (keeps the v1.2.0 offline **GeoIP region (Loc)** lookup and rough distance estimates).
+**Current release: v1.2.2** — own directional hotkey **`R + D-Pad Right`** and single D-Pad focus shared with the Switch Updater in-game HUD (keeps the v1.2.1 D-Pad-only controls with a hold progress bar and the v1.2.0 offline **GeoIP region (Loc)** lookup).
 
 MoonyDetect is a **100% standalone, on-console** Nintendo Switch Skyline/Ozone plugin for **Super Smash Bros. Ultimate** (`01006A800016E000`). It shows a live packet-health / lag diagnostics HUD during online play, running entirely on the console — **zero laptop, PC, or hotspot routing required**.
 
 - Renders in the **upper-right corner**, so it does not conflict with the Ultimate Latency overlay.
-- Toggle it on and off with **`R + D-Pad Up`** — works on GameCube, Pro Controller, Joy-Con, and Handheld.
-  Also accepts `ZR + D-Pad Up` (the GameCube controller's physical R trigger reports as `ZR`), `R + ZR + D-Pad Up`, and `ZL + ZR + D-Pad Down`.
+- Open, focus, and hide it with **`R + D-Pad Right`** — works on GameCube, Pro Controller, Joy-Con, and Handheld.
+  Also accepts `ZR + D-Pad Right` (the GameCube controller's physical R trigger reports as `ZR`) and `R + ZR + D-Pad Right`.
+  `R + D-Pad Up` is no longer used by MoonyDetect (it stays free for Ultimate Latency), and `ZL + ZR + D-Pad Down` is no longer used (it is Ultrahand's default combo).
 - Compatible with both **PIA Manager API v2 and v3** (`libssbu_pia_manager.nro`).
 - Read-only: it passively observes incoming packets and never alters, drops, or injects traffic, and it only reads controller input, so other plugins still see every press.
 - Hidden by default at boot.
@@ -28,7 +29,7 @@ MoonyDetect is a **100% standalone, on-console** Nintendo Switch Skyline/Ozone p
    sd:/atmosphere/contents/01006A800016E000/romfs/skyline/plugins/libmoonydetect.nro
    ```
 3. Boot into Atmosphère, launch Super Smash Bros. Ultimate, and start an online match.
-4. Press **`R + D-Pad Up`** to show or hide the HUD.
+4. Press **`R + D-Pad Right`** to open the HUD (it opens with D-Pad focus). Press it again while focused to hide it.
 
 ### Optional: automatic updates
 
@@ -38,10 +39,22 @@ Track MoonyDetect updates automatically with **[Switch Mods Auto-Updater](https:
 
 | Combo | Action |
 |---|---|
-| `R + D-Pad Up` / `ZR + D-Pad Up` / `R + ZR + D-Pad Up` / `ZL + ZR + D-Pad Down` | Show / Hide HUD |
-| `D-Pad Up` / `D-Pad Down` (alone, while visible) | Move the settings cursor: View / Sensitivity / Session reset (v1.2.1) |
-| hold `D-Pad Right` ~0.6 s (while visible) | Apply the selected setting: switch View, Sensitivity +5 ms, or reset the session (v1.2.1) |
-| hold `D-Pad Left` ~0.6 s (while visible) | Apply the opposite: switch View, or Sensitivity −5 ms (v1.2.1) |
+| `R + D-Pad Right` / `ZR + D-Pad Right` / `R + ZR + D-Pad Right` | Hidden → show + focus; visible but unfocused → take focus; visible and focused → hide (v1.2.2) |
+| `R + D-Pad Down` (the Switch Updater HUD's hotkey) | MoonyDetect gives up D-Pad focus but stays visible (v1.2.2) |
+| `D-Pad Up` / `D-Pad Down` (alone, while visible and focused) | Move the settings cursor: View / Sensitivity / Session reset (v1.2.1) |
+| hold `D-Pad Right` ~0.6 s (while visible and focused) | Apply the selected setting: switch View, Sensitivity +5 ms, or reset the session (v1.2.1) |
+| hold `D-Pad Left` ~0.6 s (while visible and focused) | Apply the opposite: switch View, or Sensitivity −5 ms (v1.2.1) |
+
+### Sharing the D-Pad with the Switch Updater HUD (v1.2.2)
+
+MoonyDetect (top-right) and the Switch Updater in-game HUD (bottom-left) can both be on screen at the same time, but only one of them ever has D-Pad focus:
+
+- **MoonyDetect:** `R + D-Pad Right`. **Switch Updater HUD:** `R + D-Pad Down`.
+- Pressing the other HUD's hotkey makes this HUD give up focus (and cancels any hold in progress) without hiding it.
+- Lone D-Pad presses only control the HUD that is visible **and** focused. A HUD that is visible but unfocused ignores the D-Pad completely.
+- **Focus cue:** the focused HUD has a bright cyan border and an `[ACTIVE]` tag in its title, and shows the full D-Pad footer. An unfocused HUD has a muted border and shows `Unfocused - press R+Right to control`.
+- If `start_visible=true` is set, MoonyDetect starts visible but **unfocused**, so it never takes the D-Pad until you press `R + D-Pad Right`.
+- Both plugins only read controller input and apply the same rules to the same button presses, so they agree without sharing memory or files.
 
 Since v1.2.1 the HUD is controlled with the D-Pad only; A/B/X/Y, the shoulders and the analog sticks are not used inside the HUD. A live hold progress bar (`Hold Right [####------] 40% 0.4s left`) appears as soon as Left/Right is held; releasing early cancels, and the direction must be released before it can fire again. The old `L + R` / `ZL + ZR + Minus` setting combos were removed.
 

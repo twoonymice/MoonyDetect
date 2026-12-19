@@ -4,8 +4,11 @@
 //! controller input, so other plugins (e.g. Ultimate Latency) still see every press.
 //!
 //! GameCube controllers (Switch GameCube adapter) report the physical R trigger's
-//! digital click as `ZR`, not `R`. The show/hide combo therefore accepts
-//! `R + D-Pad Up` (Pro / Joy-Con) and `ZR + D-Pad Up` (GameCube R + D-Pad Up).
+//! digital click as `ZR`, not `R`. Hotkeys therefore accept `R` (Pro / Joy-Con),
+//! `ZR` (GameCube R), or both.
+//!
+//! v1.2.2: MoonyDetect uses `R + D-Pad Right`; the Switch Updater HUD uses
+//! `R + D-Pad Down`. `R + D-Pad Up` is left to Ultimate Latency.
 //! Analog-stick direction bits (16 and above) are ignored so stick drift cannot
 //! break an exact combo match.
 
@@ -55,22 +58,25 @@ impl HotkeyPoller {
         self.edge(slot, held)
     }
 
-    /// Show/hide: `R + D-Pad Up`, `ZR + D-Pad Up` (GameCube R), or both shoulders + Up,
-    /// and `ZL + ZR + D-Pad Down`. No other digital buttons may be held.
-    pub fn toggle_just_pressed(&self, slot: u32) -> bool {
-        let b = self.bits();
-        let r = ninput::Buttons::R.bits();
-        let zr = ninput::Buttons::ZR.bits();
-        let up = ninput::Buttons::UP.bits();
-        let zl_zr_down =
-            (ninput::Buttons::ZL | ninput::Buttons::ZR | ninput::Buttons::DOWN).bits();
+    /// v1.2.2: MoonyDetect's OWN hotkey: `R + D-Pad Right`, `ZR + D-Pad Right` (GameCube R), or
+    /// `R + ZR + D-Pad Right`, with no other digital button held. Opens + focuses, focuses a
+    /// visible but unfocused HUD, or hides it when it is focused.
+    /// `R + D-Pad Up` (Ultimate Latency) and `ZL + ZR + D-Pad Down` (Ultrahand) are NOT used.
+    pub fn own_hotkey_just_pressed(&self, slot: u32) -> bool {
+        let held = moonydetect_core::focus::shoulder_dir_held(
+            self.bits(),
+            moonydetect_core::focus::Hud::MoonyDetect.own_dir(),
+        );
+        self.edge(slot, held)
+    }
 
-        let shoulder_up = {
-            let shoulders = b & (r | zr);
-            let rest = b & !(r | zr);
-            shoulders != 0 && rest == up
-        };
-        let held = shoulder_up || b == zl_zr_down;
+    /// v1.2.2: the Switch Updater HUD's hotkey (`R`/`ZR + D-Pad Down`). When it is pressed,
+    /// MoonyDetect yields D-Pad focus but stays visible.
+    pub fn peer_hotkey_just_pressed(&self, slot: u32) -> bool {
+        let held = moonydetect_core::focus::shoulder_dir_held(
+            self.bits(),
+            moonydetect_core::focus::Hud::MoonyDetect.peer_dir(),
+        );
         self.edge(slot, held)
     }
 }
