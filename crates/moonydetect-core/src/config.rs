@@ -97,6 +97,11 @@ pub struct Config {
     pub show_ip: bool,
     /// Show the HUD as soon as the game boots. Default `false`: hidden until toggled.
     pub start_visible: bool,
+    /// v1.2.0: optional home region label for rough distance estimates (e.g. `NJ, US`).
+    pub home_region: String,
+    /// v1.2.0: optional exact home coordinates (used before `home_region`).
+    pub home_lat: Option<f64>,
+    pub home_lon: Option<f64>,
 }
 
 impl Default for Config {
@@ -125,6 +130,9 @@ impl Default for Config {
             mode: DisplayMode::Normal,
             show_ip: false,
             start_visible: false,
+            home_region: String::new(),
+            home_lat: None,
+            home_lon: None,
         }
     }
 }
@@ -272,6 +280,16 @@ impl Config {
                 "start_visible" => {
                     cfg.start_visible = parse_bool(val);
                 }
+                "home_region" => {
+                    let v: String = val.chars().filter(|c| !c.is_control()).take(40).collect();
+                    cfg.home_region = v.trim().to_string();
+                }
+                "home_lat" => {
+                    cfg.home_lat = val.parse::<f64>().ok().filter(|v| v.is_finite() && (-90.0..=90.0).contains(v));
+                }
+                "home_lon" => {
+                    cfg.home_lon = val.parse::<f64>().ok().filter(|v| v.is_finite() && (-180.0..=180.0).contains(v));
+                }
                 _ => {}
             }
         }
@@ -351,6 +369,17 @@ impl Config {
 ", self.show_ip));
         out.push_str(&format!("start_visible={}
 ", self.start_visible));
+        out.push_str("# Optional (v1.2.0): home location for rough GeoIP distance estimates.
+");
+        out.push_str("# home_region=NJ, US   or   home_lat=40.7  home_lon=-74.0
+");
+        out.push_str(&format!("home_region={}
+", self.home_region));
+        if let (Some(lat), Some(lon)) = (self.home_lat, self.home_lon) {
+            out.push_str(&format!("home_lat={lat}
+home_lon={lon}
+"));
+        }
         out
     }
 }

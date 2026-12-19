@@ -39,7 +39,7 @@ const COL_ACCENT: ImVec4 = ImVec4 { x: 0.62, y: 0.84, z: 1.00, w: 1.0 };
 const COL_TEXT: ImVec4 = ImVec4 { x: 0.92, y: 0.94, z: 0.98, w: 1.0 };
 
 const CREDIT: &str = "MoonyDetect by MoonySB (Discord) | Inspired by SableDetect by nerf_0";
-const VERSION: &str = "v1.1.0";
+const VERSION: &str = "v1.2.0";
 /// How many past opponents are listed in the HUD (the full history stays on SD).
 const PAST_ROWS_SHOWN: usize = 5;
 const PAST_TAG_MAX_CHARS: usize = 14;
@@ -195,13 +195,14 @@ unsafe fn draw_past_opponents(snap: &UiStateSnapshot) {
     }
     if igBeginTable(
         "moonydetect_past\0".as_ptr() as _,
-        9,
+        10,
         (ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp) as i32,
         ImVec2 { x: 0.0, y: 0.0 },
         0.0,
     ) {
         for col in [
             "Name Tag\0",
+            "Loc\0",
             "Net\0",
             "Spikes\0",
             "Late\0",
@@ -227,6 +228,10 @@ unsafe fn draw_past_opponents(snap: &UiStateSnapshot) {
 
             igTableNextColumn();
             draw_colored_text(&clip_tag(&e.tag), row_color);
+
+            igTableNextColumn();
+            let loc = if e.region.is_empty() { "--" } else { e.region.as_str() };
+            draw_colored_text(loc, if loc == "--" { COL_DIM } else { COL_ACCENT });
 
             igTableNextColumn();
             draw_text(&e.net);
@@ -301,7 +306,7 @@ unsafe fn render_hud(snap: &UiStateSnapshot) {
         ImGuiCond_Always as i32,
         ImVec2 { x: 1.0, y: 0.0 },
     );
-    let base_w = if is_tournament { 640.0 } else { 560.0 };
+    let base_w = if is_tournament { 760.0 } else { 680.0 };
     igSetNextWindowSize(ImVec2 { x: base_w * scale, y: 0.0 }, ImGuiCond_Always as i32);
 
     let flags = ImGuiWindowFlags_NoMove
@@ -352,13 +357,13 @@ unsafe fn render_hud(snap: &UiStateSnapshot) {
         draw_colored_text("Waiting for online match traffic...", COL_DIM);
     } else if igBeginTable(
         "moonydetect_players\0".as_ptr() as _,
-        10,
+        11,
         (ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp) as i32,
         ImVec2 { x: 0.0, y: 0.0 },
         0.0,
     ) {
         for col in [
-            "Player\0", "Net\0", "Spikes\0", "Late\0", "OOO\0", "Ping\0", "Size\0", "Avg5\0", "Avg\0",
+            "Player\0", "Loc\0", "Net\0", "Spikes\0", "Late\0", "OOO\0", "Ping\0", "Size\0", "Avg5\0", "Avg\0",
             "60s\0",
         ] {
             igTableSetupColumn(col.as_ptr() as _, 0, 0.0, 0);
@@ -395,6 +400,10 @@ unsafe fn render_hud(snap: &UiStateSnapshot) {
                 base_label
             };
             draw_colored_text(&label, row_color);
+
+            igTableNextColumn();
+            let loc = snap.regions.get(idx).map(|s| s.as_str()).unwrap_or("--");
+            draw_colored_text(loc, if loc == "--" { COL_DIM } else { COL_ACCENT });
 
             igTableNextColumn();
             draw_text(station.map(|s| iface_tag(s.interface)).unwrap_or("---"));

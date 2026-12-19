@@ -2,7 +2,7 @@
 
 **MoonyDetect by MoonySB (Discord) | Inspired by SableDetect by nerf_0**
 
-**Current release: v1.1.0** — adds the **Past Opponents** section.
+**Current release: v1.2.0** — adds offline **GeoIP region (Loc)** lookup and rough distance estimates.
 
 MoonyDetect is a **100% standalone, on-console** Nintendo Switch Skyline/Ozone plugin for **Super Smash Bros. Ultimate** (`01006A800016E000`). It shows a live packet-health / lag diagnostics HUD during online play, running entirely on the console — **zero laptop, PC, or hotspot routing required**.
 
@@ -62,6 +62,7 @@ Each row records the opponent exactly as the live table showed them when they le
 | Column | Meaning |
 |---|---|
 | `Name Tag` | The name shown in the live `Player` column: the opponent's Nintendo account name from PIA Manager, or the same fallback label the live table uses (`P1 a.b.x.x`) when no name is available. |
+| `Loc` | Approximate offline GeoIP region, e.g. `NJ, US` (v1.2.0). |
 | `Net` | `Wired`, `WiFi`, `Emu`, or `?` (live `Net` column). |
 | `Spikes` | Network-interruption flags (live `Spikes` column). |
 | `Late` / `OOO` | Late and out-of-order packets. |
@@ -80,8 +81,8 @@ address (`a.b.x.x`, never the full IP), and why the record ended.
   It survives game restarts and reboots.
 - SD writes are rare: the file is written once when an opponent finishes, never every frame. It is
   loaded once at startup, and a missing or damaged file is handled safely (bad lines are skipped).
-- Note: MoonyDetect does not show geolocation (city/region/ISP) or the in-game Smash name tag; the
-  name it has is the Nintendo account name reported by PIA Manager.
+- Note: MoonyDetect does not read the in-game Smash name tag; the name it has is the Nintendo account
+  name reported by PIA Manager. Approximate region is shown in the `Loc` column (see below).
 
 ## Building from source
 
@@ -101,3 +102,30 @@ Output: `crates/moonydetect-plugin/target/aarch64-skyline-switch/release/libmoon
 ## Credits
 
 **MoonyDetect by MoonySB (Discord) | Inspired by SableDetect by nerf_0**
+
+## Offline GeoIP region (v1.2.0)
+
+MoonyDetect can show an approximate **Loc** column (State/Region + Country, e.g. `NJ, US`, `ON, CA`,
+`Tokyo, JP`, `England, GB`) in both the live opponent table and the Past Opponents table.
+
+- Put `geoip.bin` (attached to the GitHub release) on the SD card at
+  `sd:/ultimate/moonydetect/geoip.bin`. Switch Mods Auto-Updater can keep it fresh.
+- 100% offline: the file is loaded once at startup and looked up in memory. MoonyDetect makes no
+  network calls. A missing, truncated, or corrupt `geoip.bin` is ignored safely and `Loc` shows `--`.
+- Local addresses show `LAN`. Only the masked address (`a.b.x.x`) and the region label are saved to
+  `past_opponents.txt` (new 21st column; v1.1.0 history files still load).
+- **Rough distance (optional):** add your home location to `sd:/ultimate/moonydetect/config.txt`
+  (or `config.ini`, same `key=value` format):
+  ```
+  home_region=NJ, US
+  ```
+  or `home_lat=40.7` and `home_lon=-74.0`. `Loc` then adds a rough estimate such as
+  `CA, US ~2450 mi`, based on region centroids. Without a home location only the region is shown.
+- Database: 7,564,290 bytes, 2,090,319 ranges, 3,710 regions, block-indexed compact format `MDGP` v2.
+  Rebuild it with `python3 scripts/build_geoip.py` (downloads the current DB-IP City Lite CSV).
+
+### Attribution
+
+IP Geolocation by [DB-IP](https://db-ip.com). The `geoip.bin` database is derived from the
+DB-IP IP to City Lite dataset, licensed under
+[Creative Commons Attribution 4.0 International (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/).

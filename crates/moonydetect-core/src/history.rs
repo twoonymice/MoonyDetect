@@ -72,6 +72,8 @@ pub struct PastOpponent {
     pub peer: String,
     /// Why the record was finalized: `peer left`, `session end`, `lobby changed`, `manual reset`.
     pub end_reason: String,
+    /// v1.2.0: offline GeoIP region label (e.g. `NJ, US`, `LAN`, `--`). Never a raw IP.
+    pub region: String,
 }
 
 /// Newest-first capped list.
@@ -170,6 +172,8 @@ pub fn serialize(list: &PastOpponents) -> String {
             format!("{:.0}", e.duration_s.max(0.0)),
             clean_field(&e.peer, 24),
             clean_field(&e.end_reason, 16),
+            // v1.2.0 column 21; v1.1.0 readers ignore trailing columns.
+            clean_field(if e.region.is_empty() { "--" } else { &e.region }, 40),
         ];
         out.push_str(&fields.join("\t"));
         out.push('\n');
@@ -242,6 +246,12 @@ fn parse_line(line: &str) -> Option<PastOpponent> {
         duration_s: duration_s.max(0.0),
         peer: clean_field(f[18], 24),
         end_reason: clean_field(f[19], 16),
+        // v1.1.0 lines have only 20 columns: region unknown.
+        region: if f.len() >= 21 {
+            clean_field(f[20], 40)
+        } else {
+            "--".to_string()
+        },
     })
 }
 
@@ -261,6 +271,7 @@ struct LiveRecord {
     ping_sum: u64,
     ping_n: u64,
     last_ping: Option<u64>,
+    region: String,
 }
 
 /// Watches the live table and emits finalized opponents.
@@ -291,6 +302,19 @@ impl PastOpponentsTracker {
         session: u32,
         peers: &[PeerSnapshot],
         stations: &[Option<StationInfo>],
+        fallback_label: impl Fn(usize, &PeerSnapshot) -> String,
+    ) -> Vec<PastOpponent> {
+        self.observe_with_regions(now, session, peers, stations, &[], fallback_label)
+    }
+
+    /// Same as [`Self::observe`], plus `regions[i]` = offline GeoIP label for `peers[i]`.
+    pub fn observe_with_regions(
+        &mut self,
+        now: f64,
+        session: u32,
+        peers: &[PeerSnapshot],
+        stations: &[Option<StationInfo>],
+        regions: &[String],
         fallback_label: impl Fn(usize, &PeerSnapshot) -> String,
     ) -> Vec<PastOpponent> {
         let mut finished = Vec::new();
@@ -337,6 +361,7 @@ impl PastOpponentsTracker {
                 ping_sum: 0,
                 ping_n: 0,
                 last_ping: None,
+                region: String::new(),
             });
             // Keep the most recent real name; never replace a real name with a fallback.
             let is_fallback = station.map(|s| s.name.trim().is_empty()).unwrap_or(true);
@@ -352,6 +377,11 @@ impl PastOpponentsTracker {
                     rec.ping_sum = rec.ping_sum.saturating_add(r);
                     rec.ping_n += 1;
                     rec.last_ping = Some(r);
+                }
+            }
+            if let Some(r) = regions.get(idx) {
+                if !r.is_empty() && r != "--" || rec.region.is_empty() {
+                    rec.region = r.clone();
                 }
             }
             rec.last = p.clone();
@@ -425,6 +455,11 @@ fn finalize(rec: LiveRecord, reason: &str) -> Option<PastOpponent> {
         duration_s: (rec.last_seen - rec.first_seen).max(0.0),
         peer: rec.last.key.masked_ip(),
         end_reason: reason.to_string(),
+        region: if rec.region.is_empty() {
+            "--".to_string()
+        } else {
+            rec.region.clone()
+        },
     })
 }
 
@@ -639,5 +674,64 @@ mod tests {
         let many = format!("{HEADER}\n{}\n", vec![line; 100].join("\n"));
         let (back, _) = parse(&many);
         assert_eq!(back.len(), MAX_PAST_OPPONENTS);
+    }
+}
+
+#[cfg(test)]
+mod region_tests {
+    use super::*;
+
+    fn sample() -> PastOpponent {
+        PastOpponent {
+            tag: "MoonyFan".into(), session: 2, net: "WiFi".into(), stability: "Stable".into(),
+            spikes: 3, late: 1, ooo: 0, packets: 500, ping_ms: Some(40), ping_min_ms: Some(38),
+            ping_max_ms: Some(60), ping_avg_ms: Some(44.0), size: 120, avg5_ms: Some(16.7),
+            avg_ms: Some(16.6), win_spikes: 1, win_late: 0, win_ooo: 0, high: false,
+            duration_s: 95.0, peer: "203.0.x.x".into(), end_reason: "peer left".into(),
+            region: "NJ, US".into(),
+        }
+    }
+
+    #[test]
+    fn region_roundtrip_and_v110_backcompat() {
+        let mut list = PastOpponents::new();
+        list.push_newest(sample());
+        let text = serialize(&list);
+        let (back, skipped) = parse(&text);
+        assert_eq!(skipped, 0);
+        assert_eq!(back.entries()[0].region, "NJ, US");
+
+        // v1.1.0 line: strip the 21st column.
+        let mut old = String::new();
+        for line in text.lines() {
+            if line.starts_with('#') || line.is_empty() { old.push_str(line); old.push('\n'); continue; }
+            let cols: Vec<&str> = line.split('\t').collect();
+            assert_eq!(cols.len(), 21);
+            old.push_str(&cols[..20].join("\t"));
+            old.push('\n');
+        }
+        let (back, skipped) = parse(&old);
+        assert_eq!(skipped, 0);
+        assert_eq!(back.len(), 1);
+        assert_eq!(back.entries()[0].tag, "MoonyFan");
+        assert_eq!(back.entries()[0].region, "--");
+    }
+
+    #[test]
+    fn tracker_records_region_and_never_raw_ip() {
+        let mut t = PastOpponentsTracker::new();
+        let p = PeerSnapshot {
+            key: PeerKey::new([8, 8, 8, 8], 50000), order: 0, packets: 100, flags: 0, late: 0,
+            ooo: 0, lost: 0, dups: 0, last_size: 100, avg_last5_ms: None, avg_all_ms: None,
+            quiet_sec: 0.0, version: None,
+            dq: crate::monitor::DqWarning { flags_in_window: 0, late_in_window: 0, ooo_in_window: 0,
+                flags_exceeded: false, late_exceeded: false, ooo_exceeded: false },
+        };
+        let fb = |i: usize, p: &PeerSnapshot| format!("P{} {}", i + 1, p.key.masked_ip());
+        t.observe_with_regions(0.0, 1, &[p.clone()], &[], &["CA, US".to_string()], fb);
+        let done = t.observe_with_regions(5.0, 1, &[], &[], &[], fb);
+        assert_eq!(done.len(), 1);
+        assert_eq!(done[0].region, "CA, US");
+        assert_eq!(done[0].peer, "8.8.x.x");
     }
 }

@@ -6,6 +6,7 @@
 
 pub mod config;
 pub mod monitor;
+pub mod geoip;
 pub mod history;
 pub mod protocol;
 
@@ -18,3 +19,4 @@ pub use history::{
     parse as parse_past_opponents, serialize as serialize_past_opponents, PastOpponent,
     PastOpponents, PastOpponentsTracker, StationInfo, MAX_PAST_OPPONENTS,
 };
+pub use geoip::{distance_label, distance_miles, GeoIpDb, MAX_GEOIP_BYTES};

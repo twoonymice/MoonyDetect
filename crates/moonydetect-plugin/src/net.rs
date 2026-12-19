@@ -15,6 +15,7 @@ use moonydetect_core::{
     PeerSnapshot, StationInfo,
 };
 
+use crate::geoip;
 use crate::history;
 use ssbu_pia_interface::{NetworkInterfaceType, NetworkStability, StationConnectionManager};
 
@@ -172,6 +173,8 @@ pub struct UiStateSnapshot {
     pub recent_flags: Vec<FlagLogEntry>,
     /// Past opponents, newest first (loaded from sd:/ultimate/moonydetect/past_opponents.txt).
     pub past_opponents: Vec<PastOpponent>,
+    /// v1.2.0: offline GeoIP label per live peer (`regions[i]` belongs to `peers[i]`), e.g. `NJ, US ~120 mi`.
+    pub regions: Vec<String>,
     pub show_ip: bool,
     pub start_visible: bool,
 }
@@ -181,7 +184,7 @@ pub struct UiStateSnapshot {
 pub fn tick_and_snapshot() -> UiStateSnapshot {
     let now = now_secs();
 
-    let (mode, adjust, tick_ms, flag_gap_ms, session_id, peers, recent_flags, show_ip, start_visible) = {
+    let (mode, adjust, tick_ms, flag_gap_ms, session_id, peers, recent_flags, show_ip, start_visible, home_cfg) = {
         let mut mon = MONITOR.lock().unwrap();
         mon.tick(now);
 
@@ -207,6 +210,7 @@ pub fn tick_and_snapshot() -> UiStateSnapshot {
             recent,
             mon.cfg.show_ip,
             mon.cfg.start_visible,
+            (mon.cfg.home_region.clone(), mon.cfg.home_lat, mon.cfg.home_lon),
         )
     };
 
@@ -249,9 +253,24 @@ pub fn tick_and_snapshot() -> UiStateSnapshot {
             })
         })
         .collect();
+    let regions_plain: Vec<String> = geoip::with_db(|db| {
+            peers
+                .iter()
+                .map(|p| match db {
+                    Some(db) => db.label_for(p.key.ip),
+                    None => {
+                        if moonydetect_core::geoip::is_local_or_reserved(p.key.ip) {
+                            "LAN".to_string()
+                        } else {
+                            "--".to_string()
+                        }
+                    }
+                })
+                .collect()
+        });
     if let Ok(mut tracker) = TRACKER.try_lock() {
         let show_ip_now = show_ip;
-        let finished = tracker.observe(now, session_id, &peers, &station_infos, |idx, p| {
+        let finished = tracker.observe_with_regions(now, session_id, &peers, &station_infos, &regions_plain, |idx, p| {
             if show_ip_now {
                 p.key.ip_string()
             } else {
@@ -263,6 +282,64 @@ pub fn tick_and_snapshot() -> UiStateSnapshot {
         }
     }
     let past_opponents = history::snapshot();
+
+    // Display strings: region plus rough distance when a home location is configured.
+    let mut home = home_cfg;
+    if home.0.trim().is_empty() && (home.1.is_none() || home.2.is_none()) {
+        if let Some(ini) = geoip::read_config_ini_home() {
+            home = ini;
+        }
+    }
+    let regions: Vec<String> = geoip::with_db(|db| {
+        let home_ll = match (home.1, home.2) {
+            (Some(a), Some(b)) => Some((a, b)),
+            _ => db.and_then(|db| {
+                if home.0.trim().is_empty() {
+                    None
+                } else {
+                    db.centroid_of_label(&home.0)
+                }
+            }),
+        };
+        let decorate = |label: &str| -> String {
+            if let (Some(db), Some(h)) = (db, home_ll) {
+                if let Some(c) = db.centroid_for_label_or_none(label) {
+                    let d = moonydetect_core::distance_label(moonydetect_core::distance_miles(h, c));
+                    if !d.is_empty() {
+                        return format!("{label} {d}");
+                    }
+                }
+            }
+            label.to_string()
+        };
+        regions_plain.iter().map(|r| decorate(r)).collect()
+    });
+    let past_opponents: Vec<PastOpponent> = geoip::with_db(|db| {
+        let home_ll = match (home.1, home.2) {
+            (Some(a), Some(b)) => Some((a, b)),
+            _ => db.and_then(|db| {
+                if home.0.trim().is_empty() {
+                    None
+                } else {
+                    db.centroid_of_label(&home.0)
+                }
+            }),
+        };
+        past_opponents
+            .into_iter()
+            .map(|mut e| {
+                if let (Some(db), Some(h)) = (db, home_ll) {
+                    if let Some(c) = db.centroid_for_label_or_none(&e.region) {
+                        let d = moonydetect_core::distance_label(moonydetect_core::distance_miles(h, c));
+                        if !d.is_empty() {
+                            e.region = format!("{} {}", e.region, d);
+                        }
+                    }
+                }
+                e
+            })
+            .collect()
+    });
 
     UiStateSnapshot {
         mode,
@@ -277,6 +354,7 @@ pub fn tick_and_snapshot() -> UiStateSnapshot {
         stations,
         recent_flags,
         past_opponents,
+        regions,
         show_ip,
         start_visible,
     }

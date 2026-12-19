@@ -16,3 +16,7 @@ dist/
 *.swp
 .DS_Store
 Thumbs.db
+
+# GeoIP source data (large, regenerable)
+dist/*.csv.gz
+scripts/__pycache__/
