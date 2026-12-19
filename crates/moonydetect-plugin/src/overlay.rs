@@ -3,22 +3,25 @@
 //! Placement: pinned to the UPPER-RIGHT corner (right edge 20 px from the screen edge,
 //! 20 px from the top), in both 720p handheld and 1080p docked.
 //!
-//! Hotkeys:
-//! - Show / hide: `R + D-Pad UP`  OR  `ZL + ZR + D-Pad DOWN`
+//! Hotkeys (v1.2.1: D-Pad only inside the HUD):
+//! - Show / hide: R + D-Pad UP  OR  ZL + ZR + D-Pad DOWN
 //!   (exactly the two combos Ultimate Latency toggles its overlay with, so one press
 //!   toggles both overlays together). Read-only: input is never filtered or consumed.
-//! - `L + R + D-Pad DOWN` : Normal / Tournament view (while visible)
-//! - `L + R + PLUS`       : spike sensitivity +5 ms (while visible)
-//! - `L + R + MINUS`      : spike sensitivity -5 ms (while visible)
-//! - `ZL + ZR + MINUS`    : manual session reset (while visible)
+//! - While visible, a lone D-Pad press (no other button held) controls the HUD:
+//!   - D-Pad UP / D-Pad DOWN : move the settings cursor (snappy, fires on press)
+//!   - hold D-Pad RIGHT (~0.6 s) : apply / next / increase the selected setting
+//!   - hold D-Pad LEFT  (~0.6 s) : previous / decrease the selected setting
+//!   A live hold progress bar is shown while Left/Right is held; releasing early cancels.
+//!   A/B/X/Y and the analog sticks are never used.
 
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::Mutex;
 
 use imgui_api::bindings::*;
 use moonydetect_core::DisplayMode;
 use ssbu_pia_interface::{NetworkInterfaceType, NetworkStability};
 
-use crate::input::HotkeyPoller;
+use crate::input::{Dpad, HotkeyPoller};
 use crate::net::{self, UiStateSnapshot};
 
 #[link(name = "imgui_smash")]
@@ -39,7 +42,7 @@ const COL_ACCENT: ImVec4 = ImVec4 { x: 0.62, y: 0.84, z: 1.00, w: 1.0 };
 const COL_TEXT: ImVec4 = ImVec4 { x: 0.92, y: 0.94, z: 0.98, w: 1.0 };
 
 const CREDIT: &str = "MoonyDetect by MoonySB (Discord) | Inspired by SableDetect by nerf_0";
-const VERSION: &str = "v1.2.0";
+const VERSION: &str = "v1.2.1";
 /// How many past opponents are listed in the HUD (the full history stays on SD).
 const PAST_ROWS_SHOWN: usize = 5;
 const PAST_TAG_MAX_CHARS: usize = 14;
@@ -105,27 +108,180 @@ unsafe fn draw_hidden_workaround() {
     igPopStyleVar(2);
 }
 
+/// Hold duration for D-Pad Left/Right actions (seconds).
+const HOLD_SECS: f64 = 0.6;
+/// How long the "done" confirmation stays on screen (seconds).
+const CONFIRM_SECS: f64 = 1.2;
+const ROW_VIEW: usize = 0;
+const ROW_SENS: usize = 1;
+#[allow(dead_code)]
+const ROW_RESET: usize = 2;
+const ROW_COUNT: usize = 3;
+
+struct MenuState {
+    selected: usize,
+    /// Direction currently being held for a hold action (Left or Right).
+    hold_dir: Option<Dpad>,
+    hold_start: f64,
+    /// True once the current hold has fired; cleared when the direction is released.
+    hold_fired: bool,
+    /// Lone D-Pad direction seen on the previous frame (edge detection for Up/Down).
+    prev_dpad: Option<Dpad>,
+    progress: f32,
+    confirm: String,
+    confirm_until: f64,
+}
+
+static MENU: Mutex<MenuState> = Mutex::new(MenuState {
+    selected: ROW_VIEW,
+    hold_dir: None,
+    hold_start: 0.0,
+    hold_fired: false,
+    prev_dpad: None,
+    progress: 0.0,
+    confirm: String::new(),
+    confirm_until: 0.0,
+});
+
+fn apply_hold_action(selected: usize, dir: Dpad) -> String {
+    let right = dir == Dpad::Right;
+    match selected {
+        ROW_VIEW => {
+            net::toggle_mode();
+            "View switched".to_string()
+        }
+        ROW_SENS => {
+            net::change_adjust(if right { 1 } else { -1 });
+            if right { "Sensitivity +".to_string() } else { "Sensitivity -".to_string() }
+        }
+        _ => {
+            if right {
+                net::manual_reset();
+                "Session reset".to_string()
+            } else {
+                String::new()
+            }
+        }
+    }
+}
+
 fn handle_hotkeys() {
     POLLER.poll();
+    let now = crate::time::now_secs();
 
-    if POLLER.toggle_just_pressed(0) {
+    let toggled = POLLER.toggle_just_pressed(0);
+    if toggled {
         let next = if is_visible() { VIS_HIDDEN } else { VIS_SHOWN };
         VISIBILITY.store(next, Ordering::SeqCst);
     }
 
-    if !is_visible() {
+    let Ok(mut m) = MENU.lock() else { return };
+    let dpad = POLLER.lone_dpad();
+
+    if !is_visible() || toggled {
+        // Hidden (or just toggled): no in-HUD controls; forget any hold in progress.
+        m.hold_dir = None;
+        m.hold_fired = false;
+        m.progress = 0.0;
+        m.prev_dpad = dpad;
         return;
     }
 
-    let lr = ninput::Buttons::L | ninput::Buttons::R;
-    if POLLER.combo_just_pressed(2, lr | ninput::Buttons::DOWN) {
-        net::toggle_mode();
-    } else if POLLER.combo_just_pressed(3, lr | ninput::Buttons::PLUS) {
-        net::change_adjust(1);
-    } else if POLLER.combo_just_pressed(4, lr | ninput::Buttons::MINUS) {
-        net::change_adjust(-1);
-    } else if POLLER.combo_just_pressed(5, ninput::Buttons::ZL | ninput::Buttons::ZR | ninput::Buttons::MINUS) {
-        net::manual_reset();
+    // Up/Down: snappy selection, fires once on press.
+    if dpad != m.prev_dpad {
+        match dpad {
+            Some(Dpad::Up) => m.selected = (m.selected + ROW_COUNT - 1) % ROW_COUNT,
+            Some(Dpad::Down) => m.selected = (m.selected + 1) % ROW_COUNT,
+            _ => {}
+        }
+    }
+    m.prev_dpad = dpad;
+
+    // Left/Right: hold ~0.6 s to apply.
+    let hold = match dpad {
+        Some(Dpad::Left) | Some(Dpad::Right) => dpad,
+        _ => None,
+    };
+    match hold {
+        None => {
+            m.hold_dir = None;
+            m.hold_fired = false;
+            m.progress = 0.0;
+        }
+        Some(dir) => {
+            if m.hold_dir != Some(dir) {
+                m.hold_dir = Some(dir);
+                m.hold_start = now;
+                m.hold_fired = false;
+                m.progress = 0.0;
+            }
+            if !m.hold_fired {
+                let elapsed = (now - m.hold_start).max(0.0);
+                m.progress = (elapsed / HOLD_SECS).min(1.0) as f32;
+                if elapsed >= HOLD_SECS {
+                    m.hold_fired = true; // require release before it can fire again
+                    let msg = apply_hold_action(m.selected, dir);
+                    if !msg.is_empty() {
+                        m.confirm = msg;
+                        m.confirm_until = now + CONFIRM_SECS;
+                    }
+                    m.progress = 1.0;
+                }
+            }
+        }
+    }
+}
+
+fn hold_bar(progress: f32) -> String {
+    const N: usize = 10;
+    let filled = ((progress.clamp(0.0, 1.0) * N as f32).round() as usize).min(N);
+    format!("[{}{}]", "#".repeat(filled), "-".repeat(N - filled))
+}
+
+unsafe fn draw_dpad_menu(snap: &UiStateSnapshot) {
+    let now = crate::time::now_secs();
+    let (selected, hold_dir, progress, fired, confirm) = match MENU.lock() {
+        Ok(m) => (
+            m.selected,
+            m.hold_dir,
+            m.progress,
+            m.hold_fired,
+            if now < m.confirm_until { m.confirm.clone() } else { String::new() },
+        ),
+        Err(_) => return,
+    };
+    igSeparator();
+    draw_colored_text("Settings (D-Pad only)", COL_ACCENT);
+    let view = if snap.mode == DisplayMode::Tournament { "Tournament" } else { "Normal" };
+    let rows = [
+        format!("View: {view}        (hold Left/Right: switch)"),
+        format!("Sensitivity: {:+} ms   (hold Left: - / hold Right: +)", snap.adjust),
+        "Session reset        (hold Right: reset)".to_string(),
+    ];
+    for (i, row) in rows.iter().enumerate() {
+        if i == selected {
+            draw_colored_text(&format!("> {row}"), COL_ACCENT);
+        } else {
+            draw_colored_text(&format!("  {row}"), COL_TEXT);
+        }
+    }
+    if let Some(dir) = hold_dir {
+        let arrow = if dir == Dpad::Right { "Hold Right" } else { "Hold Left " };
+        if fired {
+            if confirm.is_empty() {
+                draw_colored_text(&format!("{arrow} {}  release to use again", hold_bar(1.0)), COL_DIM);
+            } else {
+                draw_colored_text(&format!("{arrow} {}  Done: {confirm}!", hold_bar(1.0)), COL_OK);
+            }
+        } else {
+            let remaining = (HOLD_SECS * (1.0 - progress as f64)).max(0.0);
+            draw_colored_text(
+                &format!("{arrow} {}  {:3.0}%  {:.1}s left", hold_bar(progress), progress * 100.0, remaining),
+                COL_WARN,
+            );
+        }
+    } else if !confirm.is_empty() {
+        draw_colored_text(&format!("Done: {confirm}!"), COL_OK);
     }
 }
 
@@ -481,9 +637,11 @@ unsafe fn render_hud(snap: &UiStateSnapshot) {
         }
     }
 
+    draw_dpad_menu(snap);
+
     igSeparator();
     draw_colored_text(
-        "R+Up / ZL+ZR+Down: Show-Hide   L+R+Down: View   L+R+Plus: Sens+5   L+R+Minus: Sens-5   ZL+ZR+Minus: Reset",
+        "D-Pad: Up/Down select  |  hold Left/Right 0.6s change  |  R+Up (or ZL+ZR+Down) hide",
         COL_DIM,
     );
     draw_colored_text(CREDIT, COL_ACCENT);

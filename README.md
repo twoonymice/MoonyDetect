@@ -2,7 +2,7 @@
 
 **MoonyDetect by MoonySB (Discord) | Inspired by SableDetect by nerf_0**
 
-**Current release: v1.2.0** — adds offline **GeoIP region (Loc)** lookup and rough distance estimates.
+**Current release: v1.2.1** — D-Pad-only in-HUD controls with a hold progress bar (keeps the v1.2.0 offline **GeoIP region (Loc)** lookup and rough distance estimates).
 
 MoonyDetect is a **100% standalone, on-console** Nintendo Switch Skyline/Ozone plugin for **Super Smash Bros. Ultimate** (`01006A800016E000`). It shows a live packet-health / lag diagnostics HUD during online play, running entirely on the console — **zero laptop, PC, or hotspot routing required**.
 
@@ -39,10 +39,11 @@ Track MoonyDetect updates automatically with **[Switch Mods Auto-Updater](https:
 | Combo | Action |
 |---|---|
 | `R + D-Pad Up` / `ZR + D-Pad Up` / `R + ZR + D-Pad Up` / `ZL + ZR + D-Pad Down` | Show / Hide HUD |
-| `L + R + D-Pad Down` | Switch Normal / Tournament view (while visible) |
-| `L + R + Plus` | Sensitivity +5 ms (while visible) |
-| `L + R + Minus` | Sensitivity −5 ms (while visible) |
-| `ZL + ZR + Minus` | Manual session reset (while visible) |
+| `D-Pad Up` / `D-Pad Down` (alone, while visible) | Move the settings cursor: View / Sensitivity / Session reset (v1.2.1) |
+| hold `D-Pad Right` ~0.6 s (while visible) | Apply the selected setting: switch View, Sensitivity +5 ms, or reset the session (v1.2.1) |
+| hold `D-Pad Left` ~0.6 s (while visible) | Apply the opposite: switch View, or Sensitivity −5 ms (v1.2.1) |
+
+Since v1.2.1 the HUD is controlled with the D-Pad only; A/B/X/Y, the shoulders and the analog sticks are not used inside the HUD. A live hold progress bar (`Hold Right [####------] 40% 0.4s left`) appears as soon as Left/Right is held; releasing early cancels, and the direction must be released before it can fire again. The old `L + R` / `ZL + ZR + Minus` setting combos were removed.
 
 ## HUD
 
@@ -75,7 +76,7 @@ The saved file also keeps packet count, last packet size, `Avg5`, average ping, 
 address (`a.b.x.x`, never the full IP), and why the record ended.
 
 - An opponent is saved when they leave (silent for the peer timeout), when the match/session ends,
-  when the lobby changes, or on a manual reset (`ZL + ZR + Minus`). Opponents that sent fewer than
+  when the lobby changes, or on a manual reset (select **Session reset** and hold `D-Pad Right`). Opponents that sent fewer than
   30 packets are ignored.
 - History file: `sd:/ultimate/moonydetect/past_opponents.txt` (plain text, TAB-separated, newest first).
   It survives game restarts and reboots.

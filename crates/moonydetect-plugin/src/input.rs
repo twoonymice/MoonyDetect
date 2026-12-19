@@ -74,3 +74,44 @@ impl HotkeyPoller {
         self.edge(slot, held)
     }
 }
+
+// ---------------------------------------------------------------------------
+// v1.2.1: D-Pad-only in-HUD controls.
+// ---------------------------------------------------------------------------
+
+/// A lone D-Pad direction (no other digital button held).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dpad {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+impl HotkeyPoller {
+    /// Current lone D-Pad direction, or None when no D-Pad button, more than one, or any
+    /// non-D-Pad digital button (shoulders, +/-, A/B/X/Y ...) is held. A/B/X/Y and the
+    /// analog sticks are never read as controls.
+    pub fn lone_dpad(&self) -> Option<Dpad> {
+        let b = self.bits();
+        let left = ninput::Buttons::LEFT.bits();
+        let up = ninput::Buttons::UP.bits();
+        let right = ninput::Buttons::RIGHT.bits();
+        let down = ninput::Buttons::DOWN.bits();
+        let dpad = left | up | right | down;
+        if b == 0 || b & !dpad != 0 {
+            return None;
+        }
+        if b == up {
+            Some(Dpad::Up)
+        } else if b == down {
+            Some(Dpad::Down)
+        } else if b == left {
+            Some(Dpad::Left)
+        } else if b == right {
+            Some(Dpad::Right)
+        } else {
+            None
+        }
+    }
+}
