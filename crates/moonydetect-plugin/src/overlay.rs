@@ -39,6 +39,10 @@ const COL_ACCENT: ImVec4 = ImVec4 { x: 0.62, y: 0.84, z: 1.00, w: 1.0 };
 const COL_TEXT: ImVec4 = ImVec4 { x: 0.92, y: 0.94, z: 0.98, w: 1.0 };
 
 const CREDIT: &str = "MoonyDetect by MoonySB (Discord) | Inspired by SableDetect by nerf_0";
+const VERSION: &str = "v1.1.0";
+/// How many past opponents are listed in the HUD (the full history stays on SD).
+const PAST_ROWS_SHOWN: usize = 5;
+const PAST_TAG_MAX_CHARS: usize = 14;
 
 unsafe extern "C" fn setup_imgui_context(imgui_ctx: *mut u64) {
     igSetCurrentContext(imgui_ctx as _);
@@ -143,6 +147,144 @@ unsafe fn push_moony_style() -> i32 {
     n
 }
 
+fn clip_tag(tag: &str) -> String {
+    let count = tag.chars().count();
+    if count <= PAST_TAG_MAX_CHARS {
+        tag.to_string()
+    } else {
+        let mut t: String = tag.chars().take(PAST_TAG_MAX_CHARS - 1).collect();
+        t.push('~');
+        t
+    }
+}
+
+fn fmt_secs(s: f64) -> String {
+    let s = s.max(0.0) as u64;
+    if s >= 60 {
+        format!("{}m{:02}s", s / 60, s % 60)
+    } else {
+        format!("{}s", s)
+    }
+}
+
+fn stability_text_color(st: &str) -> ImVec4 {
+    match st {
+        "Stable" => COL_OK,
+        "Inconsistent" => COL_WARN,
+        "Unstable" => COL_BAD,
+        _ => COL_DIM,
+    }
+}
+
+/// Compact "Past Opponents" section under the live table: newest first, up to
+/// `PAST_ROWS_SHOWN` rows, each showing the opponent's name tag prominently plus the
+/// same stats the live table showed for them.
+unsafe fn draw_past_opponents(snap: &UiStateSnapshot) {
+    igSeparator();
+    let past = &snap.past_opponents;
+    draw_colored_text(
+        &format!(
+            "Past Opponents ({})   saved to sd:/ultimate/moonydetect/past_opponents.txt",
+            past.len()
+        ),
+        COL_ACCENT,
+    );
+    if past.is_empty() {
+        draw_colored_text("No past opponents yet. Each opponent is saved when they leave or the match ends.", COL_DIM);
+        return;
+    }
+    if igBeginTable(
+        "moonydetect_past\0".as_ptr() as _,
+        9,
+        (ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp) as i32,
+        ImVec2 { x: 0.0, y: 0.0 },
+        0.0,
+    ) {
+        for col in [
+            "Name Tag\0",
+            "Net\0",
+            "Spikes\0",
+            "Late\0",
+            "OOO\0",
+            "Ping\0",
+            "Avg\0",
+            "60s\0",
+            "Session\0",
+        ] {
+            igTableSetupColumn(col.as_ptr() as _, 0, 0.0, 0);
+        }
+        igTableHeadersRow();
+
+        for e in past.iter().take(PAST_ROWS_SHOWN) {
+            let row_color = if e.high {
+                COL_BAD
+            } else if e.spikes > 0 {
+                COL_WARN
+            } else {
+                COL_OK
+            };
+            igTableNextRow(0, 0.0);
+
+            igTableNextColumn();
+            draw_colored_text(&clip_tag(&e.tag), row_color);
+
+            igTableNextColumn();
+            draw_text(&e.net);
+
+            igTableNextColumn();
+            draw_colored_text(&e.spikes.to_string(), row_color);
+
+            igTableNextColumn();
+            draw_text(&e.late.to_string());
+
+            igTableNextColumn();
+            draw_text(&e.ooo.to_string());
+
+            igTableNextColumn();
+            let ping = match (e.ping_ms, e.ping_min_ms, e.ping_max_ms) {
+                (Some(p), Some(lo), Some(hi)) if lo != hi => format!("{p} ({lo}-{hi})"),
+                (Some(p), _, _) => format!("{p}"),
+                _ => "---".to_string(),
+            };
+            draw_colored_text(&ping, stability_text_color(&e.stability));
+
+            igTableNextColumn();
+            draw_text(
+                &e.avg_ms
+                    .map(|v| format!("{v:.1}"))
+                    .unwrap_or_else(|| "---".to_string()),
+            );
+
+            igTableNextColumn();
+            let window = format!("{} / {} / {}", e.win_spikes, e.win_late, e.win_ooo);
+            if e.high {
+                draw_colored_text(&format!("HIGH {window}"), COL_BAD);
+            } else {
+                draw_colored_text(&window, COL_DIM);
+            }
+
+            igTableNextColumn();
+            draw_colored_text(
+                &format!("#{}  {}", e.session, fmt_secs(e.duration_s)),
+                COL_DIM,
+            );
+        }
+        igEndTable();
+    }
+    if past.len() > PAST_ROWS_SHOWN {
+        draw_colored_text(
+            &format!(
+                "Showing the {} most recent of {}. Ping = last (min-max) ms.",
+                PAST_ROWS_SHOWN,
+                past.len()
+            ),
+            COL_DIM,
+        );
+    } else {
+        draw_colored_text("Ping = last (min-max) ms, colored by connection stability.", COL_DIM);
+    }
+}
+
 unsafe fn render_hud(snap: &UiStateSnapshot) {
     let is_tournament = snap.mode == DisplayMode::Tournament;
 
@@ -177,7 +319,8 @@ unsafe fn render_hud(snap: &UiStateSnapshot) {
 
     let view = if is_tournament { "Tournament" } else { "Normal" };
     let title = format!(
-        "MoonyDetect [{}]  Sensitivity:{:+} ms  Rate:{:.0} Hz  Spike gap:{:.0} ms###moonydetect_hud\0",
+        "MoonyDetect {} [{}]  Sensitivity:{:+} ms  Rate:{:.0} Hz  Spike gap:{:.0} ms###moonydetect_hud\0",
+        VERSION,
         view,
         snap.adjust,
         1000.0 / snap.tick_ms.max(1.0),
@@ -309,6 +452,8 @@ unsafe fn render_hud(snap: &UiStateSnapshot) {
         igEndTable();
     }
     draw_colored_text("60s = spikes / late / out-of-order in the last 60 seconds", COL_DIM);
+
+    draw_past_opponents(snap);
 
     if is_tournament && !snap.recent_flags.is_empty() {
         igSeparator();

@@ -1,6 +1,6 @@
 [package]
 name = "moonydetect"
-version = "0.2.0"
+version = "1.1.0"
 edition = "2021"
 description = "MoonyDetect: native in-game read-only packet-health overlay plugin for SSBU 13.0.5"
 license = "MIT"

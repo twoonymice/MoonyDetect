@@ -10,7 +10,12 @@ use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
 
-use moonydetect_core::{Config, DisplayMode, FlagLogEntry, Monitor, PeerKey, PeerSnapshot};
+use moonydetect_core::{
+    Config, DisplayMode, FlagLogEntry, Monitor, PastOpponent, PastOpponentsTracker, PeerKey,
+    PeerSnapshot, StationInfo,
+};
+
+use crate::history;
 use ssbu_pia_interface::{NetworkInterfaceType, NetworkStability, StationConnectionManager};
 
 use crate::time::now_secs;
@@ -44,6 +49,28 @@ pub static MONITOR: LazyLock<Mutex<Monitor>> = LazyLock::new(|| {
     let cfg = load_config();
     Mutex::new(Monitor::new(cfg))
 });
+
+static TRACKER: LazyLock<Mutex<PastOpponentsTracker>> =
+    LazyLock::new(|| Mutex::new(PastOpponentsTracker::new()));
+
+fn iface_label(iface: ssbu_pia_interface::NetworkInterfaceType) -> &'static str {
+    use ssbu_pia_interface::NetworkInterfaceType as T;
+    match iface {
+        T::Ethernet => "Wired",
+        T::Wifi => "WiFi",
+        T::Emulated => "Emu",
+        T::Invalid => "?",
+    }
+}
+
+fn stability_label(st: ssbu_pia_interface::NetworkStability) -> &'static str {
+    use ssbu_pia_interface::NetworkStability as S;
+    match st {
+        S::Stable => "Stable",
+        S::Inconsistent => "Inconsistent",
+        S::Unstable => "Unstable",
+    }
+}
 
 static LAST_LOGGED_COUNT: LazyLock<Mutex<usize>> = LazyLock::new(|| Mutex::new(0));
 
@@ -143,6 +170,8 @@ pub struct UiStateSnapshot {
     pub peers: Vec<PeerSnapshot>,
     pub stations: Vec<StationMeta>,
     pub recent_flags: Vec<FlagLogEntry>,
+    /// Past opponents, newest first (loaded from sd:/ultimate/moonydetect/past_opponents.txt).
+    pub past_opponents: Vec<PastOpponent>,
     pub show_ip: bool,
     pub start_visible: bool,
 }
@@ -208,6 +237,33 @@ pub fn tick_and_snapshot() -> UiStateSnapshot {
             (false, None, NetworkStability::Stable, Vec::new())
         };
 
+    // Past Opponents: watch the live table; finalize + persist only when an opponent ends.
+    let station_infos: Vec<Option<StationInfo>> = stations
+        .iter()
+        .map(|s| {
+            Some(StationInfo {
+                name: s.name.clone(),
+                net: iface_label(s.interface).to_string(),
+                stability: stability_label(s.stability).to_string(),
+                rtt_ms: s.rtt_ms,
+            })
+        })
+        .collect();
+    if let Ok(mut tracker) = TRACKER.try_lock() {
+        let show_ip_now = show_ip;
+        let finished = tracker.observe(now, session_id, &peers, &station_infos, |idx, p| {
+            if show_ip_now {
+                p.key.ip_string()
+            } else {
+                format!("P{} {}", idx + 1, p.key.masked_ip())
+            }
+        });
+        if !finished.is_empty() {
+            history::record_finished(finished);
+        }
+    }
+    let past_opponents = history::snapshot();
+
     UiStateSnapshot {
         mode,
         adjust,
@@ -220,6 +276,7 @@ pub fn tick_and_snapshot() -> UiStateSnapshot {
         peers,
         stations,
         recent_flags,
+        past_opponents,
         show_ip,
         start_visible,
     }
