@@ -36,7 +36,7 @@ checksum = "1256a11d163c7288d94909f8120ede53294d8c233df314b0e4f01cf0269707da"
 
 [[package]]
 name = "moonydetect"
-version = "1.2.2"
+version = "1.2.3"
 dependencies = [
  "imgui-api",
  "moonydetect-core",

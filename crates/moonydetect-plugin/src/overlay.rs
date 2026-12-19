@@ -47,7 +47,7 @@ const COL_ACCENT: ImVec4 = ImVec4 { x: 0.62, y: 0.84, z: 1.00, w: 1.0 };
 const COL_TEXT: ImVec4 = ImVec4 { x: 0.92, y: 0.94, z: 0.98, w: 1.0 };
 
 const CREDIT: &str = "MoonyDetect by MoonySB (Discord) | Inspired by SableDetect by nerf_0";
-const VERSION: &str = "v1.2.2";
+const VERSION: &str = "v1.2.3";
 /// How many past opponents are listed in the HUD (the full history stays on SD).
 const PAST_ROWS_SHOWN: usize = 5;
 const PAST_TAG_MAX_CHARS: usize = 14;
@@ -104,8 +104,10 @@ fn focus_state() -> FocusState {
 }
 
 fn store_focus_state(s: FocusState) {
+    let focused = s.visible && s.focused;
     VISIBILITY.store(if s.visible { VIS_SHOWN } else { VIS_HIDDEN }, Ordering::SeqCst);
-    FOCUSED.store(s.visible && s.focused, Ordering::SeqCst);
+    FOCUSED.store(focused, Ordering::SeqCst);
+    crate::input::sync_focus_owner(focused);
 }
 
 unsafe fn draw_hidden_workaround() {
@@ -190,8 +192,9 @@ fn handle_hotkeys() {
     // v1.2.2 single-focus state machine (see moonydetect_core::focus).
     let own = POLLER.own_hotkey_just_pressed(0);
     let peer = POLLER.peer_hotkey_just_pressed(1);
+    let latency = POLLER.latency_hotkey_just_pressed(2);
     let mut st = focus_state();
-    let ev = st.apply(own, peer);
+    let ev = st.apply_with_latency(own, peer, latency);
     store_focus_state(st);
     let active = st.accepts_dpad();
 
@@ -321,17 +324,17 @@ unsafe fn push_moony_style(focused: bool) -> i32 {
     col(ImGuiCol_TitleBg, ImVec4 { x: 0.08, y: 0.12, z: 0.22, w: 0.95 });
     col(ImGuiCol_TitleBgActive, ImVec4 { x: 0.10, y: 0.16, z: 0.30, w: 0.95 });
     if focused {
-        // Crisp bright cyan highlight border while this HUD has D-Pad focus.
-        col(ImGuiCol_Border, ImVec4 { x: 0.30, y: 0.95, z: 1.00, w: 1.00 });
+        // Translucent bright cyan highlight border while this HUD has D-Pad focus.
+        col(ImGuiCol_Border, ImVec4 { x: 0.30, y: 0.95, z: 1.00, w: 0.60 });
     } else {
-        // Subtle muted border while visible but unfocused.
-        col(ImGuiCol_Border, ImVec4 { x: 0.40, y: 0.45, z: 0.55, w: 0.45 });
+        // Subtle translucent border while visible but unfocused.
+        col(ImGuiCol_Border, ImVec4 { x: 0.40, y: 0.45, z: 0.55, w: 0.30 });
     }
     col(ImGuiCol_TableHeaderBg, ImVec4 { x: 0.12, y: 0.18, z: 0.32, w: 0.95 });
     col(ImGuiCol_TableRowBg, ImVec4 { x: 0.07, y: 0.09, z: 0.16, w: 0.60 });
     col(ImGuiCol_TableRowBgAlt, ImVec4 { x: 0.10, y: 0.13, z: 0.22, w: 0.60 });
-    col(ImGuiCol_TableBorderStrong, ImVec4 { x: 0.35, y: 0.50, z: 0.75, w: 0.70 });
-    col(ImGuiCol_TableBorderLight, ImVec4 { x: 0.25, y: 0.35, z: 0.55, w: 0.50 });
+    col(ImGuiCol_TableBorderStrong, ImVec4 { x: 0.35, y: 0.50, z: 0.75, w: 0.45 });
+    col(ImGuiCol_TableBorderLight, ImVec4 { x: 0.25, y: 0.35, z: 0.55, w: 0.30 });
     n
 }
 
