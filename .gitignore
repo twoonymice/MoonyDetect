@@ -20,3 +20,7 @@ Thumbs.db
 # GeoIP source data (large, regenerable)
 dist/*.csv.gz
 scripts/__pycache__/
+moony_desktop_config.json
+local_past_opponents.json
+desktop/*.exe
+dist/*.zip

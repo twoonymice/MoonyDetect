@@ -268,7 +268,11 @@ pub fn tick_and_snapshot() -> UiStateSnapshot {
                 })
                 .collect()
         });
-    if let Ok(mut tracker) = TRACKER.try_lock() {
+    let mode_label = match mode {
+        DisplayMode::Tournament => "Tournament",
+        _ => "Normal",
+    };
+    let live_opponents = if let Ok(mut tracker) = TRACKER.try_lock() {
         let show_ip_now = show_ip;
         let finished = tracker.observe_with_regions(now, session_id, &peers, &station_infos, &regions_plain, |idx, p| {
             if show_ip_now {
@@ -277,10 +281,23 @@ pub fn tick_and_snapshot() -> UiStateSnapshot {
                 format!("P{} {}", idx + 1, p.key.masked_ip())
             }
         });
+        tracker.set_match_mode(mode_label);
         if !finished.is_empty() {
             history::record_finished(finished);
         }
-    }
+        tracker.live_snapshots(now)
+    } else {
+        Vec::new()
+    };
+    history::update_live_state(
+        now,
+        session_id,
+        mode_label,
+        pia_connected,
+        overall_rtt_ms,
+        stability_label(overall_stability),
+        live_opponents,
+    );
     let past_opponents = history::snapshot();
 
     // Display strings: region plus rough distance when a home location is configured.

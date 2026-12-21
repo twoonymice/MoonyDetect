@@ -9,6 +9,7 @@ pub mod focus;
 pub mod monitor;
 pub mod geoip;
 pub mod history;
+pub mod json_log;
 pub mod protocol;
 
 pub use config::{Config, DisplayMode, Endian, SequenceOffset, SpectatorCheck, TickMode};
@@ -19,5 +20,11 @@ pub use protocol::{auto_seq_offset, header_version, next_seq, parse, seq_distanc
 pub use history::{
     parse as parse_past_opponents, serialize as serialize_past_opponents, PastOpponent,
     PastOpponents, PastOpponentsTracker, StationInfo, MAX_PAST_OPPONENTS,
+};
+pub use json_log::{
+    compute_connection_quality, compute_packet_loss_pct, format_unix_iso8601,
+    parse_past_opponents_json, serialize_live_state_json, serialize_past_opponents_json,
+    EncounterEntry, JsonOpponentRecord, LiveOpponentJson, LiveStateJson, PastOpponentsJsonStore,
+    PLUGIN_VERSION, SCHEMA_VERSION,
 };
 pub use geoip::{distance_label, distance_miles, GeoIpDb, MAX_GEOIP_BYTES};

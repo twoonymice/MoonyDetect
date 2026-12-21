@@ -1,4 +1,4 @@
-//! MoonyDetect v1.2.3: native in-game packet-health overlay plugin for Super Smash Bros. Ultimate (13.0.5).
+//! MoonyDetect v1.3.0: native in-game packet-health overlay plugin for Super Smash Bros. Ultimate (13.0.5).
 //!
 //! Read-only diagnostic tool: passively observes `nn::socket::RecvFrom` to analyze PIA UDP
 //! packet timing/ordering and renders a toggleable Dear ImGui HUD via `libimgui_smash.nro`,

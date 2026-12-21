@@ -47,7 +47,7 @@ const COL_ACCENT: ImVec4 = ImVec4 { x: 0.62, y: 0.84, z: 1.00, w: 1.0 };
 const COL_TEXT: ImVec4 = ImVec4 { x: 0.92, y: 0.94, z: 0.98, w: 1.0 };
 
 const CREDIT: &str = "MoonyDetect by MoonySB (Discord) | Inspired by SableDetect by nerf_0";
-const VERSION: &str = "v1.2.3";
+const VERSION: &str = "v1.3.0";
 /// How many past opponents are listed in the HUD (the full history stays on SD).
 const PAST_ROWS_SHOWN: usize = 5;
 const PAST_TAG_MAX_CHARS: usize = 14;

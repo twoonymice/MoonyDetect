@@ -143,3 +143,16 @@ MoonyDetect can show an approximate **Loc** column (State/Region + Country, e.g.
 IP Geolocation by [DB-IP](https://db-ip.com). The `geoip.bin` database is derived from the
 DB-IP IP to City Lite dataset, licensed under
 [Creative Commons Attribution 4.0 International (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/).
+
+
+## What's New in v1.3.0
+
+- **Atomic SD Card JSON Logging (`libmoonydetect.nro`):**
+  - Persists full opponent telemetry to `sd:/ultimate/moonydetect/past_opponents.json` (schema v1, atomic `.tmp` + rename writes) — works 100% standalone even when the Switch is never connected to a PC.
+  - Logs ping (last/avg/min/max), jitter, **packet loss %** (lost & duplicate packet counts), spikes/late/OOO, 60s DQ window, connection quality grade, GeoIP region/country, match mode, encounter counts, and per-encounter timeline.
+  - Loads existing `past_opponents.json` on startup (auto-migrating legacy `past_opponents.txt` if present).
+- **Live Match Telemetry (`live_state.json`):**
+  - Atomically writes `sd:/ultimate/moonydetect/live_state.json` (throttled to ~1.5s while in a match, immediately updated to `in_match: false` on returning to menus).
+- **MoonyDetect Desktop (`MoonyDetectDesktop.exe`):**
+  - Dark-glass Windows WPF companion app (1366px laptop-friendly) with **Modded Switch Mode** (read-only Wi-Fi FTP sync + 2s Live Monitor, SD card auto-detect, drag-and-drop JSON) and **Modless Mode** (clean-room PC packet capture via Npcap + Ethernet ICS / Windows Mobile Hotspot, with bundled offline `geoip.bin` and built-in Setup Guide).
+  - Persistent local archive (`local_past_opponents.json`) with live search, filters, sortable `Loss %` / `Jitter` / `Ping` / `Spikes` columns, Opponent Detail Panel with Encounter Timeline, Quick Tags, local Notes, and CSV/JSON export.

@@ -74,6 +74,18 @@ pub struct PastOpponent {
     pub end_reason: String,
     /// v1.2.0: offline GeoIP region label (e.g. `NJ, US`, `LAN`, `--`). Never a raw IP.
     pub region: String,
+    /// v1.3.0: forward sequence gaps (packets never observed).
+    pub lost_packets: u64,
+    /// v1.3.0: exact duplicate packets ignored.
+    pub dup_packets: u64,
+    /// v1.3.0: packet loss percentage (0.0..=100.0).
+    pub packet_loss_pct: f64,
+    /// v1.3.0: average RTT / arrival jitter in ms.
+    pub jitter_ms: Option<f64>,
+    /// v1.3.0: derived connection quality grade (Excellent/Good/Fair/Poor/Unstable).
+    pub connection_quality: String,
+    /// v1.3.0: match/display mode context (Casual/Tournament).
+    pub match_mode: String,
 }
 
 /// Newest-first capped list.
@@ -252,6 +264,19 @@ fn parse_line(line: &str) -> Option<PastOpponent> {
         } else {
             "--".to_string()
         },
+        lost_packets: 0,
+        dup_packets: 0,
+        packet_loss_pct: 0.0,
+        jitter_ms: None,
+        connection_quality: crate::json_log::compute_connection_quality(
+            &clean_field(f[3], 16),
+            f[16].trim() == "1",
+            0.0,
+            parse_opt_f64(f[11]),
+            None,
+            f[4].trim().parse().unwrap_or(0),
+        ),
+        match_mode: "Casual".to_string(),
     })
 }
 
@@ -271,7 +296,11 @@ struct LiveRecord {
     ping_sum: u64,
     ping_n: u64,
     last_ping: Option<u64>,
+    prev_ping: Option<u64>,
+    jitter_sum: f64,
+    jitter_n: u64,
     region: String,
+    match_mode: String,
 }
 
 /// Watches the live table and emits finalized opponents.
@@ -361,7 +390,11 @@ impl PastOpponentsTracker {
                 ping_sum: 0,
                 ping_n: 0,
                 last_ping: None,
+                prev_ping: None,
+                jitter_sum: 0.0,
+                jitter_n: 0,
                 region: String::new(),
+                match_mode: "Casual".to_string(),
             });
             // Keep the most recent real name; never replace a real name with a fallback.
             let is_fallback = station.map(|s| s.name.trim().is_empty()).unwrap_or(true);
@@ -375,6 +408,12 @@ impl PastOpponentsTracker {
                     rec.ping_min = Some(rec.ping_min.map_or(r, |m| m.min(r)));
                     rec.ping_max = Some(rec.ping_max.map_or(r, |m| m.max(r)));
                     rec.ping_sum = rec.ping_sum.saturating_add(r);
+                    if let Some(prev) = rec.prev_ping {
+                        let diff = (r as f64 - prev as f64).abs();
+                        rec.jitter_sum += diff;
+                        rec.jitter_n += 1;
+                    }
+                    rec.prev_ping = Some(r);
                     rec.ping_n += 1;
                     rec.last_ping = Some(r);
                 }
@@ -408,6 +447,74 @@ impl PastOpponentsTracker {
 
     /// Finalize everything still live (e.g. manual reset observed by the caller is
     /// handled through the session change; this is for explicit use/tests).
+    /// Update match mode label ("Casual" / "Tournament") on all active live records.
+    pub fn set_match_mode(&mut self, mode: &str) {
+        for rec in self.live.values_mut() {
+            rec.match_mode = mode.to_string();
+        }
+    }
+
+    /// Build live opponent telemetry snapshots for `live_state.json` (ordered by peer order).
+    pub fn live_snapshots(&self, now: f64) -> Vec<crate::json_log::LiveOpponentJson> {
+        let mut recs: Vec<&LiveRecord> = self.live.values().collect();
+        recs.sort_by_key(|r| r.last.order);
+        recs.into_iter()
+            .map(|rec| {
+                let ping_avg = if rec.ping_n > 0 {
+                    Some(rec.ping_sum as f64 / rec.ping_n as f64)
+                } else {
+                    None
+                };
+                let jitter_ms = compute_record_jitter(rec);
+                let loss_pct = crate::json_log::compute_packet_loss_pct(rec.last.packets, rec.last.lost);
+                let quality = crate::json_log::compute_connection_quality(
+                    &rec.stability,
+                    rec.last.dq.is_dq_level(),
+                    loss_pct,
+                    ping_avg,
+                    jitter_ms,
+                    rec.last.flags,
+                );
+                let region = if rec.region.is_empty() { "--".to_string() } else { rec.region.clone() };
+                let (_, cc) = crate::json_log::split_region_country(&region);
+                let masked = rec.last.key.masked_ip();
+                crate::json_log::LiveOpponentJson {
+                    tag: clean_field(&rec.tag, MAX_TAG_CHARS),
+                    peer: masked.clone(),
+                    ip: masked,
+                    region,
+                    city: String::new(),
+                    country: String::new(),
+                    country_code: cc,
+                    isp: String::new(),
+                    net: rec.net.clone(),
+                    stability: rec.stability.clone(),
+                    connection_quality: quality,
+                    ping_ms: rec.last_ping,
+                    avg_ping_ms: ping_avg,
+                    min_ping_ms: rec.ping_min,
+                    max_ping_ms: rec.ping_max,
+                    jitter_ms,
+                    packet_loss_pct: loss_pct,
+                    lost_packets: rec.last.lost,
+                    dup_packets: rec.last.dups,
+                    packets: rec.last.packets,
+                    spikes: rec.last.flags,
+                    late: rec.last.late,
+                    ooo: rec.last.ooo,
+                    win_spikes: rec.last.dq.flags_in_window,
+                    win_late: rec.last.dq.late_in_window,
+                    win_ooo: rec.last.dq.ooo_in_window,
+                    high_dq: rec.last.dq.is_dq_level(),
+                    avg5_ms: rec.last.avg_last5_ms,
+                    avg_ms: rec.last.avg_all_ms,
+                    duration_s: (now - rec.first_seen).max(0.0),
+                    quiet_sec: rec.last.quiet_sec.max(0.0),
+                }
+            })
+            .collect()
+    }
+
     pub fn drain_all(&mut self, reason: &str) -> Vec<PastOpponent> {
         let mut keys: Vec<PeerKey> = self.live.keys().copied().collect();
         keys.sort_by_key(|k| self.live.get(k).map(|r| r.last.order).unwrap_or(0));
@@ -432,6 +539,16 @@ fn finalize(rec: LiveRecord, reason: &str) -> Option<PastOpponent> {
     } else {
         None
     };
+    let loss_pct = crate::json_log::compute_packet_loss_pct(rec.last.packets, rec.last.lost);
+    let jitter_ms = compute_record_jitter(&rec);
+    let quality = crate::json_log::compute_connection_quality(
+        &rec.stability,
+        rec.last.dq.is_dq_level(),
+        loss_pct,
+        ping_avg,
+        jitter_ms,
+        rec.last.flags,
+    );
     Some(PastOpponent {
         tag: clean_field(&rec.tag, MAX_TAG_CHARS),
         session: rec.session,
@@ -460,7 +577,23 @@ fn finalize(rec: LiveRecord, reason: &str) -> Option<PastOpponent> {
         } else {
             rec.region.clone()
         },
+        lost_packets: rec.last.lost,
+        dup_packets: rec.last.dups,
+        packet_loss_pct: loss_pct,
+        jitter_ms,
+        connection_quality: quality,
+        match_mode: rec.match_mode,
     })
+}
+
+fn compute_record_jitter(rec: &LiveRecord) -> Option<f64> {
+    if rec.jitter_n > 0 {
+        Some(rec.jitter_sum / rec.jitter_n as f64)
+    } else if let (Some(a5), Some(all)) = (rec.last.avg_last5_ms, rec.last.avg_all_ms) {
+        Some((a5 - all).abs())
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -689,6 +822,9 @@ mod region_tests {
             avg_ms: Some(16.6), win_spikes: 1, win_late: 0, win_ooo: 0, high: false,
             duration_s: 95.0, peer: "203.0.x.x".into(), end_reason: "peer left".into(),
             region: "NJ, US".into(),
+            lost_packets: 2, dup_packets: 0, packet_loss_pct: 0.4,
+            jitter_ms: Some(3.2), connection_quality: "Good".into(),
+            match_mode: "Casual".into(),
         }
     }
 
